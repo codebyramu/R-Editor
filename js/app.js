@@ -557,14 +557,11 @@ function setPlaying(nextPlaying) {
       lastFrameTs = ts;
       state.currentTime += dt;
       const target = getSelectedClip();
-      const end =
-        motionRecorder.active && target
-          ? startOf(target) + target.duration
-          : workspaceRoot()
-            ? startOf(workspaceRoot()) + workspaceRoot().duration
-            : getContentDuration();
+      const end = motionRecorder.active && target
+        ? Math.max(getContentDuration(), startOf(target) + target.duration)
+        : getContentDuration();
       if (end > 0 && state.currentTime >= end) {
-        if (state.loopPlayback && !motionRecorder.active) state.currentTime = startOf(workspaceRoot());
+        if (state.loopPlayback && !motionRecorder.active) state.currentTime = 0;
         else {
           state.currentTime = end;
           setPlaying(false);
@@ -584,10 +581,7 @@ function setPlaying(nextPlaying) {
 }
 
 function seekTo(time) {
-  const root = workspaceRoot();
-  state.currentTime = root
-    ? Math.max(startOf(root), Math.min(startOf(root) + root.duration, time))
-    : Math.max(0, time);
+  state.currentTime = Math.max(0, Math.min(getContentDuration(), time));
   renderStageAndTime();
 }
 
