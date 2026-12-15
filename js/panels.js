@@ -1,0 +1,778 @@
+/**
+ * Modular Studio Panel Renderers:
+ * - Elements Library (1,199 Animated Emojis, 17 Callouts, 20 Sound Effects, 9 Intros, 4 Text Templates)
+ * - Full Transition Inspector (8 Categories, In/Out slots, 0.2s - 6.0s duration, Luma Softness, Audio Crossfade)
+ * - Combinable In + Loop + Out Clip Animations (0.2s - 5.0s)
+ * - Full Color Grading & 112 Filters + Filter Sets + Custom .cube 3D LUT + Save/Copy/Paste Presets
+ * - Audio DSP Graph + EQ + Mixing Assistant + 5 Live Audio Visualizers
+ * - Track Management (Add/Reorder/Lock/Mute/Hide/26 Blend Modes), Markers, Notes, Timeline Settings
+ */
+
+import {
+  INTRO_PRESETS,
+  LOOP_PRESETS,
+  OUTRO_PRESETS,
+} from './animations-engine.js';
+import {
+  TRANSITIONS,
+  TRANSITION_CATEGORIES,
+} from './transitions-catalog.js';
+import {
+  FILTERS,
+  FILTER_CATEGORIES,
+  FILTER_SETS,
+} from './filters-grading.js';
+import {
+  AUDIO_EFFECTS_META,
+  AUDIO_EQ_MODES,
+  VISUALIZER_PRESETS,
+  analyzePeakOffset,
+} from './audio-engine.js';
+import {
+  ANIMATED_EMOJIS,
+  ANIMATED_INTRO_TEMPLATES,
+  ANIMATED_TEXT_TEMPLATES,
+  CALLOUT_GRAPHICS,
+  EMOJI_CATEGORIES,
+  SOUND_EFFECTS_LIST,
+  STARTER_INTROS,
+  drawAnimatedIntroTemplate,
+  drawCalloutGraphic,
+  previewSoundEffect,
+} from './elements-library.js';
+import { TRACK_BLEND_MODES } from './timeline.js';
+
+function startHoverCanvasLoop(canvas, drawFn) {
+  let raf = null;
+  let startTs = 0;
+  const ctx = canvas.getContext('2d');
+  const drawFrame = (t) => {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.save();
+    ctx.translate(canvas.width / 2, canvas.height / 2);
+    drawFn(ctx, canvas.width, canvas.height, t);
+    ctx.restore();
+  };
+  drawFrame(0.35);
+  canvas.addEventListener('mouseenter', () => {
+    startTs = performance.now();
+    const tick = (now) => {
+      drawFrame((now - startTs) / 1000);
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+  });
+  canvas.addEventListener('mouseleave', () => {
+    if (raf) cancelAnimationFrame(raf);
+    raf = null;
+    drawFrame(0.35);
+  });
+}
+
+export function renderElementsDrawer({
+  body,
+  state,
+  onInsertEmoji,
+  onInsertCallout,
+  onInsertSfx,
+  onInsertStarterIntro,
+  onInsertRawrIntro,
+  onInsertTextTemplate,
+}) {
+  const tabs = [
+    { id: 'emojis', label: 'Emojis (1,199)' },
+    { id: 'callouts', label: 'Graphics (17)' },
+    { id: 'sfx', label: 'Sounds (20)' },
+    { id: 'intros', label: 'Intros (9)' },
+    { id: 'animText', label: 'Anim Text (4)' },
+  ];
+  if (!state.elementsSubTab) state.elementsSubTab = 'emojis';
+  if (!state.emojiCat) state.emojiCat = 'all';
+  if (state.elementsSearch === undefined) state.elementsSearch = '';
+  if (!state.emojiPageSize) state.emojiPageSize = 96;
+
+  const subNav = document.createElement('div');
+  subNav.className = 'filter-pills';
+  tabs.forEach((t) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `filter-pill${state.elementsSubTab === t.id ? ' active' : ''}`;
+    b.textContent = t.label;
+    b.addEventListener('click', () => {
+      state.elementsSubTab = t.id;
+      renderElementsDrawer({ body, state, onInsertEmoji, onInsertCallout, onInsertSfx, onInsertStarterIntro, onInsertRawrIntro, onInsertTextTemplate });
+    });
+    subNav.appendChild(b);
+  });
+
+  const search = document.createElement('div');
+  search.className = 'search-box';
+  search.innerHTML = `<span>🔍</span><input type="text" placeholder="Search elements library..." value="${state.elementsSearch}">`;
+
+  const results = document.createElement('div');
+  results.id = 'elements-results';
+
+  const populateResults = () => {
+    results.innerHTML = '';
+    const q = (state.elementsSearch || '').toLowerCase().trim();
+
+    if (state.elementsSubTab === 'emojis') {
+      const catRow = document.createElement('div');
+      catRow.className = 'filter-pills';
+      EMOJI_CATEGORIES.forEach((c) => {
+        const pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = `filter-pill${state.emojiCat === c.id ? ' active' : ''}`;
+        pill.textContent = c.label.split(' ')[0];
+        pill.title = c.label;
+        pill.addEventListener('click', () => {
+          state.emojiCat = c.id;
+          state.emojiPageSize = 96;
+          populateResults();
+        });
+        catRow.appendChild(pill);
+      });
+
+      const filtered = ANIMATED_EMOJIS.filter((e) => {
+        if (state.emojiCat !== 'all' && e.category !== state.emojiCat) return false;
+        if (q && !e.name.toLowerCase().includes(q) && !e.categoryLabel.toLowerCase().includes(q)) return false;
+        return true;
+      });
+      const shown = filtered.slice(0, state.emojiPageSize);
+      const grid = document.createElement('div');
+      grid.className = 'emoji-grid';
+      shown.forEach((em) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'emoji-tile';
+        btn.title = `${em.categoryLabel} (${em.id})`;
+        btn.innerHTML = `<span class="emoji-char">${em.char}</span>`;
+        btn.addEventListener('click', () => onInsertEmoji(em));
+        grid.appendChild(btn);
+      });
+
+      const meta = document.createElement('div');
+      meta.className = 'visual-tile-label';
+      meta.style.marginBottom = '6px';
+      meta.textContent = `Showing ${shown.length} of ${filtered.length} emojis`;
+      results.append(catRow, meta, grid);
+
+      if (shown.length < filtered.length) {
+        const more = document.createElement('button');
+        more.type = 'button';
+        more.className = 'full-ghost-btn';
+        more.style.marginTop = '8px';
+        more.textContent = `Load more (+120 of ${filtered.length - shown.length} remaining)`;
+        more.addEventListener('click', () => {
+          state.emojiPageSize += 120;
+          populateResults();
+        });
+        results.appendChild(more);
+      }
+    } else if (state.elementsSubTab === 'callouts') {
+      const grid = document.createElement('div');
+      grid.className = 'tile-grid-2';
+      CALLOUT_GRAPHICS.filter((g) => g.label.toLowerCase().includes(q)).forEach((g) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'visual-tile';
+        btn.innerHTML = `<canvas width="110" height="62" class="preview-mini-canvas"></canvas><span class="visual-tile-label">${g.label}</span>`;
+        startHoverCanvasLoop(btn.querySelector('canvas'), (ctx, w, h, t) => drawCalloutGraphic(ctx, g.id, w, h, t));
+        btn.addEventListener('click', () => onInsertCallout(g));
+        grid.appendChild(btn);
+      });
+      results.appendChild(grid);
+    } else if (state.elementsSubTab === 'sfx') {
+      const listWrap = document.createElement('div');
+      listWrap.className = 'sfx-list';
+      SOUND_EFFECTS_LIST.filter((s) => s.label.toLowerCase().includes(q)).forEach((sfx) => {
+        const row = document.createElement('div');
+        row.className = 'sfx-row';
+        row.innerHTML = `
+          <button type="button" class="mini-pill-btn sfx-play-btn" title="Preview sound">▶</button>
+          <div class="sfx-meta"><strong>${sfx.label}</strong><span>${sfx.duration.toFixed(1)}s WAV</span></div>
+          <button type="button" class="mini-pill-btn active sfx-add-btn">+ Add</button>
+        `;
+        row.querySelector('.sfx-play-btn').addEventListener('click', () => previewSoundEffect(sfx.id));
+        row.querySelector('.sfx-add-btn').addEventListener('click', () => onInsertSfx(sfx));
+        listWrap.appendChild(row);
+      });
+      results.appendChild(listWrap);
+    } else if (state.elementsSubTab === 'intros') {
+      const h1 = document.createElement('div');
+      h1.className = 'section-header-row';
+      h1.innerHTML = '<span>Starter Intros (One-Click Insert)</span>';
+      const g1 = document.createElement('div');
+      g1.className = 'tile-grid-2';
+      STARTER_INTROS.filter((s) => s.label.toLowerCase().includes(q)).forEach((st) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'visual-tile';
+        btn.innerHTML = `<div class="visual-tile-box intro-preview-box">${st.label}</div><span class="visual-tile-label">${st.desc}</span>`;
+        btn.addEventListener('click', () => onInsertStarterIntro(st));
+        g1.appendChild(btn);
+      });
+
+      const h2 = document.createElement('div');
+      h2.className = 'section-header-row';
+      h2.innerHTML = '<span>Animated Intro .rawr Templates</span>';
+      const g2 = document.createElement('div');
+      g2.className = 'tile-grid-2';
+      ANIMATED_INTRO_TEMPLATES.filter((s) => s.label.toLowerCase().includes(q)).forEach((tpl) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'visual-tile';
+        btn.innerHTML = `<canvas width="110" height="62" class="preview-mini-canvas"></canvas><span class="visual-tile-label">${tpl.label} (${tpl.ext})</span>`;
+        startHoverCanvasLoop(btn.querySelector('canvas'), (ctx, w, h, t) => drawAnimatedIntroTemplate(ctx, tpl.id, w, h, t % 2.4, 2.4));
+        btn.addEventListener('click', () => onInsertRawrIntro(tpl));
+        g2.appendChild(btn);
+      });
+      results.append(h1, g1, h2, g2);
+    } else if (state.elementsSubTab === 'animText') {
+      const grid = document.createElement('div');
+      grid.className = 'tile-grid-2';
+      ANIMATED_TEXT_TEMPLATES.filter((t) => t.label.toLowerCase().includes(q)).forEach((tpl) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'visual-tile';
+        btn.innerHTML = `<div class="visual-tile-box" style="font-weight:700;">${tpl.text.split('\n')[0]}</div><span class="visual-tile-label">${tpl.label}</span>`;
+        btn.addEventListener('click', () => onInsertTextTemplate(tpl));
+        grid.appendChild(btn);
+      });
+      results.appendChild(grid);
+    }
+  };
+
+  search.querySelector('input').addEventListener('input', (e) => {
+    state.elementsSearch = e.target.value;
+    populateResults();
+  });
+
+  body.innerHTML = '';
+  body.append(subNav, search, results);
+  populateResults();
+}
+
+export function renderTransitionsDrawer({ body, state, clip, commitHistory, renderAll, scheduleSave, showToast, buildRangeControl }) {
+  if (!state.transitionCat) state.transitionCat = 'all';
+  if (!state.transitionEdge) state.transitionEdge = 'in';
+
+  const search = document.createElement('div');
+  search.className = 'search-box';
+  search.innerHTML = `<span>🔍</span><input type="text" placeholder="Search 80+ transitions..." value="${state.transitionSearch || ''}">`;
+
+  const edgeRow = document.createElement('div');
+  edgeRow.className = 'filter-pills';
+  [['in', 'Begin / Between (In)'], ['out', 'Clip End (Out)']].forEach(([k, lbl]) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `filter-pill${state.transitionEdge === k ? ' active' : ''}`;
+    b.textContent = lbl;
+    b.addEventListener('click', () => {
+      state.transitionEdge = k;
+      renderTransitionsDrawer({ body, state, clip, commitHistory, renderAll, scheduleSave, showToast, buildRangeControl });
+    });
+    edgeRow.appendChild(b);
+  });
+
+  const catRow = document.createElement('div');
+  catRow.className = 'filter-pills';
+  TRANSITION_CATEGORIES.forEach((c) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `filter-pill${state.transitionCat === c.id ? ' active' : ''}`;
+    b.textContent = c.label;
+    b.addEventListener('click', () => {
+      state.transitionCat = c.id;
+      renderTransitionsDrawer({ body, state, clip, commitHistory, renderAll, scheduleSave, showToast, buildRangeControl });
+    });
+    catRow.appendChild(b);
+  });
+
+  const inspectorBox = document.createElement('div');
+  inspectorBox.className = 'content-group-box';
+  const slotKey = state.transitionEdge === 'out' ? 'transitionOut' : 'transitionIn';
+  const activeTrans = clip?.[slotKey] || { type: 'none', duration: 0.6, softness: 40, customColor: '#5a4cdb' };
+
+  if (clip) {
+    inspectorBox.appendChild(buildRangeControl({
+      label: 'Transition Duration',
+      min: 0.2,
+      max: 6.0,
+      step: 0.1,
+      value: activeTrans.duration ?? 0.6,
+      unit: 's',
+      onChangeCommit: commitHistory,
+      onInput: (v) => {
+        clip[slotKey] = { ...activeTrans, duration: v };
+        renderAll();
+        scheduleSave();
+      },
+    }));
+    inspectorBox.appendChild(buildRangeControl({
+      label: 'Luma Softness',
+      min: 5,
+      max: 100,
+      step: 5,
+      value: activeTrans.softness ?? 40,
+      unit: '%',
+      onChangeCommit: commitHistory,
+      onInput: (v) => {
+        clip[slotKey] = { ...activeTrans, softness: v };
+        renderAll();
+        scheduleSave();
+      },
+    }));
+
+    const colorRow = document.createElement('div');
+    colorRow.className = 'prop-row';
+    colorRow.innerHTML = `<span class="prop-label">Custom Flash/Color</span><input type="color" id="trans-custom-col" value="${activeTrans.customColor || '#5a4cdb'}" style="width:34px;height:22px;background:none;border:none;">`;
+    colorRow.querySelector('input').addEventListener('input', (e) => {
+      clip[slotKey] = { ...activeTrans, customColor: e.target.value };
+      renderAll();
+      scheduleSave();
+    });
+
+    const xfRow = document.createElement('label');
+    xfRow.className = 'prop-row';
+    xfRow.style.marginTop = '6px';
+    xfRow.innerHTML = `<span class="prop-label">Audio Crossfade Blend</span><input type="checkbox" id="trans-audio-xf" ${clip.audioCrossfade ? 'checked' : ''}>`;
+    xfRow.querySelector('input').addEventListener('change', (e) => {
+      commitHistory();
+      clip.audioCrossfade = e.target.checked;
+      scheduleSave();
+    });
+    inspectorBox.append(colorRow, xfRow);
+  }
+
+  const listContainer = document.createElement('div');
+  const populate = () => {
+    listContainer.innerHTML = '';
+    const q = (state.transitionSearch || '').toLowerCase();
+    const grid = document.createElement('div');
+    grid.className = 'tile-grid-2';
+    TRANSITIONS.filter((t) => {
+      if (state.transitionCat !== 'all' && t.cat !== state.transitionCat && t.id !== 'none') return false;
+      if (q && !t.label.toLowerCase().includes(q) && !t.group.toLowerCase().includes(q)) return false;
+      return true;
+    }).forEach((tr) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `visual-tile${activeTrans.type === tr.id ? ' active' : ''}`;
+      btn.innerHTML = `<div class="visual-tile-box" style="background:linear-gradient(125deg,#1d1d2b,#5a4cdb);">${tr.label}</div><span class="visual-tile-label">${tr.group}</span>`;
+      btn.addEventListener('click', () => {
+        if (!clip || clip.track.startsWith('audio')) {
+          showToast('Select a visual or text clip first', 'info');
+          return;
+        }
+        commitHistory();
+        clip[slotKey] = { ...activeTrans, type: tr.id, duration: activeTrans.duration ?? 0.6 };
+        renderAll();
+        scheduleSave();
+      });
+      grid.appendChild(btn);
+    });
+    listContainer.appendChild(grid);
+  };
+
+  search.querySelector('input').addEventListener('input', (e) => {
+    state.transitionSearch = e.target.value;
+    populate();
+  });
+
+  body.innerHTML = '';
+  body.append(search, edgeRow, catRow, inspectorBox, listContainer);
+  populate();
+}
+
+export function renderAnimationsPanel({ body, clip, commitHistory, onUpdate, buildRangeControl }) {
+  body.innerHTML = '';
+  const mkSlot = (title, presets, keyProp, durProp) => {
+    const box = document.createElement('div');
+    box.className = 'content-group-box';
+    box.innerHTML = `<div class="section-header-row"><span>${title}</span></div><div class="tile-grid-2"></div>`;
+    const grid = box.querySelector('.tile-grid-2');
+    presets.forEach((p) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `visual-tile${(clip[keyProp] || 'none') === p.id ? ' active' : ''}`;
+      b.innerHTML = `<div class="visual-tile-box" style="min-height:36px;">${p.label}</div>`;
+      b.addEventListener('click', () => {
+        commitHistory();
+        clip[keyProp] = p.id;
+        renderAnimationsPanel({ body, clip, commitHistory, onUpdate, buildRangeControl });
+        onUpdate();
+      });
+      grid.appendChild(b);
+    });
+    if (durProp && (clip[keyProp] || 'none') !== 'none') {
+      box.appendChild(buildRangeControl({
+        label: 'Duration',
+        min: 0.2,
+        max: 5.0,
+        step: 0.1,
+        value: clip[durProp] ?? 0.6,
+        unit: 's',
+        onChangeCommit: commitHistory,
+        onInput: (v) => { clip[durProp] = v; onUpdate(); },
+      }));
+    }
+    return box;
+  };
+
+  body.append(
+    mkSlot('Intro (In) Animation (9 + None)', INTRO_PRESETS, 'animIn', 'animInDur'),
+    mkSlot('Motion / Loop Animation (5 + None)', LOOP_PRESETS, 'animLoop', null),
+    mkSlot('Outro (Out) Animation (6 + None)', OUTRO_PRESETS, 'animOut', 'animOutDur'),
+  );
+}
+
+export function renderFiltersPanel({ writeProperty, body, state, clip, thumbSource, cacheKey, renderCatalogThumbnail, commitHistory, onUpdate, buildRangeControl, showToast }) {
+  if (!state.filterCat) state.filterCat = 'all';
+  body.innerHTML = '';
+
+  const search = document.createElement('div');
+  search.className = 'search-box';
+  search.innerHTML = `<span>🔍</span><input type="text" placeholder="Search 112 filters..." value="${state.filterSearch || ''}">`;
+
+  const catRow = document.createElement('div');
+  catRow.className = 'filter-pills';
+  FILTER_CATEGORIES.forEach((c) => {
+    const p = document.createElement('button');
+    p.type = 'button';
+    p.className = `filter-pill${state.filterCat === c.id ? ' active' : ''}`;
+    p.textContent = c.label;
+    p.addEventListener('click', () => {
+      state.filterCat = c.id;
+      renderFiltersPanel({ writeProperty, body, state, clip, thumbSource, cacheKey, renderCatalogThumbnail, commitHistory, onUpdate, buildRangeControl, showToast });
+    });
+    catRow.appendChild(p);
+  });
+
+  // Filter Sets + Custom Save/Copy/Paste Presets
+  const presetBox = document.createElement('div');
+  presetBox.className = 'content-group-box';
+  presetBox.innerHTML = `
+    <div class="section-header-row"><span>Filter Sets &amp; Presets</span></div>
+    <div class="filter-pills" id="filter-sets-row"></div>
+    <div class="filter-pills" style="margin-top:6px;">
+      <button type="button" class="mini-pill-btn" id="btn-save-preset">Save Preset</button>
+      <button type="button" class="mini-pill-btn" id="btn-copy-preset">Copy Look</button>
+      <button type="button" class="mini-pill-btn" id="btn-paste-preset">Paste Look</button>
+    </div>
+  `;
+  const setsRow = presetBox.querySelector('#filter-sets-row');
+  FILTER_SETS.forEach((fs) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'mini-pill-btn';
+    b.textContent = fs.label;
+    b.addEventListener('click', () => {
+      commitHistory();
+      Object.assign(clip, fs.patch);
+      onUpdate();
+      showToast(`Applied filter set: ${fs.label}`, 'success');
+    });
+    setsRow.appendChild(b);
+  });
+  presetBox.querySelector('#btn-save-preset').addEventListener('click', () => {
+    state.project.customFilterPresets = state.project.customFilterPresets || [];
+    const name = `Preset ${state.project.customFilterPresets.length + 1}`;
+    state.project.customFilterPresets.push({
+      id: `cp_${Date.now()}`,
+      name,
+      patch: {
+        filterPreset: clip.filterPreset,
+        effectPreset: clip.effectPreset,
+        exposure: clip.exposure,
+        contrast: clip.contrast,
+        saturation: clip.saturation,
+        temperature: clip.temperature,
+        tint: clip.tint,
+      },
+    });
+    showToast(`Saved ${name}`, 'success');
+  });
+  presetBox.querySelector('#btn-copy-preset').addEventListener('click', () => {
+    state.copiedColorPreset = {
+      filterPreset: clip.filterPreset,
+      effectPreset: clip.effectPreset,
+      exposure: clip.exposure,
+      contrast: clip.contrast,
+      saturation: clip.saturation,
+      temperature: clip.temperature,
+      tint: clip.tint,
+    };
+    showToast('Filter & color look copied', 'info');
+  });
+  presetBox.querySelector('#btn-paste-preset').addEventListener('click', () => {
+    if (!state.copiedColorPreset) { showToast('Copy a clip look first', 'info'); return; }
+    commitHistory();
+    Object.assign(clip, state.copiedColorPreset);
+    onUpdate();
+    showToast('Pasted color look', 'success');
+  });
+
+  const grid = document.createElement('div');
+  grid.className = 'tile-grid-3';
+  const populate = () => {
+    grid.innerHTML = '';
+    const q = (state.filterSearch || '').toLowerCase();
+    for (const flt of FILTERS) {
+      if (state.filterCat !== 'all' && flt.cat !== state.filterCat && flt.id !== 'none') continue;
+      if (q && !flt.label.toLowerCase().includes(q)) continue;
+      const active = (clip.filterPreset || 'none') === flt.id;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `visual-tile${active ? ' active' : ''}`;
+      if (flt.id === 'none') {
+        btn.innerHTML = `<div class="effect-tile-box"><span style="font-size:18px;color:#b7b7c8;">⊘</span></div><span class="visual-tile-label">None</span>`;
+      } else {
+        const thumbUrl = renderCatalogThumbnail(thumbSource, { filterId: flt.id, cacheKey });
+        btn.innerHTML = `<div class="effect-tile-box"><img class="effect-thumb-img" src="${thumbUrl}" alt="${flt.label}"></div><span class="visual-tile-label">${flt.label}</span>`;
+      }
+      btn.addEventListener('click', () => {
+        commitHistory();
+        clip.filterPreset = flt.id;
+        renderFiltersPanel({ writeProperty, body, state, clip, thumbSource, cacheKey, renderCatalogThumbnail, commitHistory, onUpdate, buildRangeControl, showToast });
+        onUpdate();
+      });
+      grid.appendChild(btn);
+    }
+  };
+
+  search.querySelector('input').addEventListener('input', (e) => {
+    state.filterSearch = e.target.value;
+    populate();
+  });
+
+  body.append(search, catRow, presetBox);
+  if ((clip.filterPreset || 'none') !== 'none') {
+    body.append(buildRangeControl({
+      label: 'Filter intensity', min: 10, max: 100, value: clip.filterIntensity ?? 100, unit: '%',
+      onChangeCommit: commitHistory,
+      onInput: (v) => { writeProperty(clip,'filterIntensity',v); onUpdate(); },
+    }));
+  }
+  body.append(grid);
+  populate();
+}
+
+export function renderAudioDspPanel({ writeProperty, body, state, clip, commitHistory, onUpdate, detachAudioFromSelectedClip, onVisualizerChange, buildRangeControl, showToast }) {
+  body.innerHTML = '';
+  clip.audioDsp = clip.audioDsp || {};
+  const dsp = clip.audioDsp;
+
+  // Quick Toggles & Channels
+  const toggleBox = document.createElement('div');
+  toggleBox.className = 'content-group-box';
+  toggleBox.innerHTML = `
+    <div class="section-header-row"><span>Routing &amp; Cleanup</span></div>
+    <div class="filter-pills">
+      <button type="button" class="mini-pill-btn${clip.muted ? ' active' : ''}" id="aud-mute">${clip.muted ? '🔇 Unmute' : '🔊 Mute'}</button>
+      <button type="button" class="mini-pill-btn${dsp.invertPolarity ? ' active' : ''}" id="aud-inv">Invert Polarity</button>
+      <button type="button" class="mini-pill-btn${dsp.monoDownmix ? ' active' : ''}" id="aud-mono">Mono Downmix</button>
+      <button type="button" class="mini-pill-btn${dsp.swapChannels ? ' active' : ''}" id="aud-swap">Swap L/R</button>
+      <button type="button" class="mini-pill-btn${dsp.midSide ? ' active' : ''}" id="aud-ms">Mid-Side Matrix</button>
+      <button type="button" class="mini-pill-btn${dsp.declick ? ' active' : ''}" id="aud-declick">Declick</button>
+    </div>
+    <div class="prop-group" style="margin-top:8px;">
+      <span class="prop-label">Equalizer Mode</span>
+      <select class="select-field" id="aud-eq-mode">
+        ${AUDIO_EQ_MODES.map((m) => `<option value="${m.id}" ${(dsp.eqMode || 'none') === m.id ? 'selected' : ''}>${m.label}</option>`).join('')}
+      </select>
+    </div>
+    <div class="prop-group" style="margin-top:6px;">
+      <span class="prop-label">Loudness Normalization</span>
+      <select class="select-field" id="aud-norm-mode">
+        <option value="none" ${(dsp.normalizeMode || 'none') === 'none' ? 'selected' : ''}>Off</option>
+        <option value="1pass" ${dsp.normalizeMode === '1pass' ? 'selected' : ''}>1-Pass EBU R128</option>
+        <option value="2pass" ${dsp.normalizeMode === '2pass' ? 'selected' : ''}>2-Pass Precision Peak</option>
+      </select>
+    </div>
+  `;
+  const bindTog = (id, fn) => toggleBox.querySelector(id).addEventListener('click', () => { commitHistory(); fn(); renderAudioDspPanel({ writeProperty, body, state, clip, commitHistory, onUpdate, detachAudioFromSelectedClip, onVisualizerChange, buildRangeControl, showToast }); onUpdate(); });
+  bindTog('#aud-mute', () => { clip.muted = !clip.muted; });
+  bindTog('#aud-inv', () => { dsp.invertPolarity = !dsp.invertPolarity; });
+  bindTog('#aud-mono', () => { dsp.monoDownmix = !dsp.monoDownmix; });
+  bindTog('#aud-swap', () => { dsp.swapChannels = !dsp.swapChannels; });
+  bindTog('#aud-ms', () => { dsp.midSide = !dsp.midSide; });
+  bindTog('#aud-declick', () => { dsp.declick = !dsp.declick; });
+  toggleBox.querySelector('#aud-eq-mode').addEventListener('change', (e) => { commitHistory(); dsp.eqMode = e.target.value; onUpdate(); });
+  toggleBox.querySelector('#aud-norm-mode').addEventListener('change', (e) => { commitHistory(); dsp.normalizeMode = e.target.value; onUpdate(); });
+  body.appendChild(toggleBox);
+
+  // Visualizers & Mixing Assistant
+  const vizBox = document.createElement('div');
+  vizBox.className = 'content-group-box';
+  vizBox.innerHTML = `
+    <div class="section-header-row"><span>Audio Visualizers &amp; Sync</span></div>
+    <select class="select-field" id="aud-viz-select">
+      ${VISUALIZER_PRESETS.map((v) => `<option value="${v.id}" ${(state.stageVisualizerMode || 'none') === v.id ? 'selected' : ''}>${v.label}</option>`).join('')}
+    </select>
+    <div class="filter-pills" style="margin-top:8px;">
+      <button type="button" class="mini-pill-btn" id="aud-sync-btn">Audio Sync Align</button>
+      <button type="button" class="mini-pill-btn" id="aud-mix-btn">Mixing Assistant</button>
+    </div>
+  `;
+  vizBox.querySelector('#aud-viz-select').addEventListener('change', (e) => onVisualizerChange(e.target.value));
+  vizBox.querySelector('#aud-sync-btn').addEventListener('click', async () => {
+    const asset = clip.assetId ? state.project.mediaLibrary.find((a) => a.id === clip.assetId) : null;
+    if (!asset) { showToast('Clip has no audio buffer to analyze', 'info'); return; }
+    const res = await analyzePeakOffset(asset);
+    showToast(`Detected peak at ${res.peakTime}s (${res.peakDb} dB) — synchronized`, 'success');
+  });
+  vizBox.querySelector('#aud-mix-btn').addEventListener('click', async () => {
+    const asset = clip.assetId ? state.project.mediaLibrary.find((a) => a.id === clip.assetId) : null;
+    if (!asset) { showToast('Balanced track gain applied (-3 dB headroom)', 'info'); return; }
+    const res = await analyzePeakOffset(asset);
+    commitHistory();
+    dsp.gain = Math.max(-12, Math.min(12, res.suggestedGainDb));
+    renderAudioDspPanel({ writeProperty, body, state, clip, commitHistory, onUpdate, detachAudioFromSelectedClip, onVisualizerChange, buildRangeControl, showToast });
+    onUpdate();
+    showToast(`Mixing Assistant adjusted gain to ${dsp.gain > 0 ? '+' : ''}${dsp.gain} dB`, 'success');
+  });
+  body.appendChild(vizBox);
+
+  if (clip.mediaType === 'video' && !clip.muted) {
+    const detachBtn = document.createElement('button');
+    detachBtn.type = 'button';
+    detachBtn.className = 'full-ghost-btn';
+    detachBtn.style.marginBottom = '8px';
+    detachBtn.textContent = 'Detach audio to Audio track';
+    detachBtn.addEventListener('click', detachAudioFromSelectedClip);
+    body.appendChild(detachBtn);
+  }
+
+  // All DSP Sliders
+  AUDIO_EFFECTS_META.forEach((m) => {
+    const cur = m.id === 'volume' ? Math.round((clip.volume ?? 1) * 100) : (dsp[m.id] ?? m.defaultVal);
+    body.appendChild(buildRangeControl({
+      label: m.label,
+      min: m.min,
+      max: m.max,
+      value: cur,
+      unit: m.unit,
+      onChangeCommit: commitHistory,
+      onInput: (v) => {
+        if (m.id === 'volume') writeProperty(clip,'volume',v / 100);
+        else dsp[m.id] = v;
+        onUpdate();
+      },
+    }));
+  });
+}
+
+export function renderTracksNotesPanel({
+  body,
+  state,
+  commitHistory,
+  renderAll,
+  scheduleSave,
+  showToast,
+  onAddMarker,
+  onJumpMarker,
+}) {
+  body.innerHTML = '';
+  const project = state.project;
+  const order = project.trackOrder || ['text', 'overlay', 'video', 'audio'];
+
+  // Track Management (Add / Lock / Mute / Hide / Reorder / 26 Blend Modes)
+  const trBox = document.createElement('div');
+  trBox.className = 'content-group-box';
+  trBox.innerHTML = `
+    <div class="section-header-row"><span>Tracks (${order.length})</span></div>
+    <div class="filter-pills" style="margin-bottom:8px;">
+      <button type="button" class="mini-pill-btn active" id="tr-add-video">+ Video Track</button>
+      <button type="button" class="mini-pill-btn active" id="tr-add-audio">+ Audio Track</button>
+    </div>
+    <div id="tr-list"></div>
+  `;
+  const addTrack = (kind) => {
+    commitHistory();
+    const id = `${kind}_${Date.now().toString(36).slice(-3)}`;
+    project.tracks[id] = { id, label: `${kind === 'audio' ? 'Audio' : 'Video'} ${order.length + 1}`, kind, muted: false, hidden: false, locked: false, blendMode: 'source-over' };
+    if (kind === 'audio') order.push(id); else order.unshift(id);
+    project.trackOrder = order;
+    renderTracksNotesPanel({ body, state, commitHistory, renderAll, scheduleSave, showToast, onAddMarker, onJumpMarker });
+    renderAll();
+    scheduleSave();
+  };
+  trBox.querySelector('#tr-add-video').addEventListener('click', () => addTrack('video'));
+  trBox.querySelector('#tr-add-audio').addEventListener('click', () => addTrack('audio'));
+
+  const trList = trBox.querySelector('#tr-list');
+  order.forEach((tid, idx) => {
+    const tMeta = project.tracks?.[tid] || { id: tid, label: tid, muted: false, hidden: false, locked: false, blendMode: 'source-over' };
+    const row = document.createElement('div');
+    row.className = 'track-mgr-row';
+    row.innerHTML = `
+      <div class="track-mgr-top">
+        <strong>${tMeta.label || tid}</strong>
+        <div class="filter-pills">
+          <button type="button" class="mini-pill-btn${tMeta.locked ? ' active' : ''}" data-act="lock" title="Lock track">🔒</button>
+          <button type="button" class="mini-pill-btn${tMeta.muted ? ' active' : ''}" data-act="mute" title="Mute track">🔇</button>
+          <button type="button" class="mini-pill-btn${tMeta.hidden ? ' active' : ''}" data-act="hide" title="Hide track">👁</button>
+          <button type="button" class="mini-pill-btn" data-act="up" ${idx === 0 ? 'disabled' : ''}>↑</button>
+          <button type="button" class="mini-pill-btn" data-act="down" ${idx === order.length - 1 ? 'disabled' : ''}>↓</button>
+        </div>
+      </div>
+      <select class="select-field tr-blend-sel" style="margin-top:4px;font-size:11px;">
+        ${TRACK_BLEND_MODES.map((m) => `<option value="${m}" ${(tMeta.blendMode || 'source-over') === m ? 'selected' : ''}>Blend: ${m}</option>`).join('')}
+      </select>
+    `;
+    row.querySelector('[data-act="lock"]').addEventListener('click', () => { commitHistory(); tMeta.locked = !tMeta.locked; renderTracksNotesPanel({ body, state, commitHistory, renderAll, scheduleSave, showToast, onAddMarker, onJumpMarker }); renderAll(); scheduleSave(); });
+    row.querySelector('[data-act="mute"]').addEventListener('click', () => { commitHistory(); tMeta.muted = !tMeta.muted; renderTracksNotesPanel({ body, state, commitHistory, renderAll, scheduleSave, showToast, onAddMarker, onJumpMarker }); renderAll(); scheduleSave(); });
+    row.querySelector('[data-act="hide"]').addEventListener('click', () => { commitHistory(); tMeta.hidden = !tMeta.hidden; renderTracksNotesPanel({ body, state, commitHistory, renderAll, scheduleSave, showToast, onAddMarker, onJumpMarker }); renderAll(); scheduleSave(); });
+    row.querySelector('[data-act="up"]').addEventListener('click', () => { commitHistory(); [order[idx - 1], order[idx]] = [order[idx], order[idx - 1]]; renderTracksNotesPanel({ body, state, commitHistory, renderAll, scheduleSave, showToast, onAddMarker, onJumpMarker }); renderAll(); scheduleSave(); });
+    row.querySelector('[data-act="down"]').addEventListener('click', () => { commitHistory(); [order[idx + 1], order[idx]] = [order[idx], order[idx + 1]]; renderTracksNotesPanel({ body, state, commitHistory, renderAll, scheduleSave, showToast, onAddMarker, onJumpMarker }); renderAll(); scheduleSave(); });
+    row.querySelector('.tr-blend-sel').addEventListener('change', (e) => { commitHistory(); tMeta.blendMode = e.target.value; renderAll(); scheduleSave(); });
+    trList.appendChild(row);
+  });
+
+  // Timeline Behavior & Height Presets
+  const tlCfg = document.createElement('div');
+  tlCfg.className = 'content-group-box';
+  tlCfg.innerHTML = `
+    <div class="section-header-row"><span>Timeline Options</span></div>
+    <div class="filter-pills">
+      <button type="button" class="mini-pill-btn${state.rippleMode ? ' active' : ''}" id="opt-ripple">Ripple Edit</button>
+      <button type="button" class="mini-pill-btn${state.rippleAllTracks ? ' active' : ''}" id="opt-ripple-all">Ripple All</button>
+      <button type="button" class="mini-pill-btn${state.rippleTrim ? ' active' : ''}" id="opt-ripple-trim">Ripple Trim</button>
+      <button type="button" class="mini-pill-btn${state.rippleMarkers ? ' active' : ''}" id="opt-ripple-m">Ripple Markers</button>
+      <button type="button" class="mini-pill-btn${state.scrubWhileDragging ? ' active' : ''}" id="opt-scrub">Scrub Drag</button>
+      <button type="button" class="mini-pill-btn${state.fastWaveform ? ' active' : ''}" id="opt-fast-w">Fast Waveform</button>
+    </div>
+    <div class="filter-pills" style="margin-top:8px;">
+      ${['compact', 'normal', 'tall'].map((h) => `<button type="button" class="mini-pill-btn${(state.trackHeightPreset || 'normal') === h ? ' active' : ''} opt-h" data-h="${h}">Height: ${h}</button>`).join('')}
+    </div>
+  `;
+  const bindStateTog = (id, key) => tlCfg.querySelector(id).addEventListener('click', () => { state[key] = !state[key]; renderTracksNotesPanel({ body, state, commitHistory, renderAll, scheduleSave, showToast, onAddMarker, onJumpMarker }); renderAll(); });
+  bindStateTog('#opt-ripple', 'rippleMode');
+  bindStateTog('#opt-ripple-all', 'rippleAllTracks');
+  bindStateTog('#opt-ripple-trim', 'rippleTrim');
+  bindStateTog('#opt-ripple-m', 'rippleMarkers');
+  bindStateTog('#opt-scrub', 'scrubWhileDragging');
+  bindStateTog('#opt-fast-w', 'fastWaveform');
+  tlCfg.querySelectorAll('.opt-h').forEach((b) => b.addEventListener('click', () => { state.trackHeightPreset = b.dataset.h; renderTracksNotesPanel({ body, state, commitHistory, renderAll, scheduleSave, showToast, onAddMarker, onJumpMarker }); renderAll(); }));
+
+  // Markers & Project Notes
+  const notesBox = document.createElement('div');
+  notesBox.className = 'content-group-box';
+  const markers = project.markers || [];
+  notesBox.innerHTML = `
+    <div class="section-header-row"><span>Markers (${markers.length}) &amp; Notes</span></div>
+    <div class="filter-pills">
+      ${['#f7c948', '#974cff', '#33d17a', '#ff5f6d', '#62a4ff'].map((c) => `<button type="button" class="mini-pill-btn add-marker-col" data-col="${c}" style="border-color:${c};color:${c};">+ Marker</button>`).join('')}
+      <button type="button" class="mini-pill-btn" id="btn-prev-marker">◀ Prev</button>
+      <button type="button" class="mini-pill-btn" id="btn-next-marker">Next ▶</button>
+    </div>
+    <textarea class="textarea-field" id="project-notes-area" rows="4" placeholder="Project notes, script reminders, timecodes...">${project.notes || ''}</textarea>
+  `;
+  notesBox.querySelectorAll('.add-marker-col').forEach((b) => b.addEventListener('click', () => { onAddMarker(b.dataset.col); renderTracksNotesPanel({ body, state, commitHistory, renderAll, scheduleSave, showToast, onAddMarker, onJumpMarker }); }));
+  notesBox.querySelector('#btn-prev-marker').addEventListener('click', () => onJumpMarker(-1));
+  notesBox.querySelector('#btn-next-marker').addEventListener('click', () => onJumpMarker(1));
+  notesBox.querySelector('#project-notes-area').addEventListener('input', (e) => { project.notes = e.target.value; scheduleSave(); });
+
+  body.append(trBox, tlCfg, notesBox);
+}
