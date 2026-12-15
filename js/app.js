@@ -2158,12 +2158,12 @@ function closeModal() {
 
 function openProjectsModal() {
   const wrap = document.createElement('div');
-  wrap.style.cssText = 'display:flex;flex-direction:column;gap:12px;';
+  wrap.className='projects-home';
   const topRow = document.createElement('div');
-  topRow.style.cssText = 'display:flex;gap:8px;';
+  topRow.className='home-actions';
   topRow.innerHTML = `
     <button type="button" class="primary-btn" id="proj-new">+ Create new video</button>
-    <button type="button" class="ghost-btn" id="proj-export-json">Download .ramu.json</button>
+    <button type="button" class="ghost-btn" id="proj-export-json">Import / export project</button>
   `;
   topRow.querySelector('#proj-new').addEventListener('click', () => {
     state.rootId=null;state.multi.clear();state.key=null;motionRecorder.stop();state.workspaceMode='timeline';
@@ -2187,14 +2187,14 @@ function openProjectsModal() {
     URL.revokeObjectURL(a.href);
   });
 
-  const list = document.createElement('div');
-  list.style.cssText = 'display:flex;flex-direction:column;gap:8px;';
+  const section=document.createElement('section');section.className='home-recent';section.innerHTML='<div class="home-section-head"><h2>Recent projects</h2><input id="home-search" placeholder="Search videos" aria-label="Search projects"></div>';
+  const list = document.createElement('div');list.className='home-project-grid';
   for (const item of listSavedProjects()) {
     const row = document.createElement('div');
-    row.className = 'content-group-box';
-    row.style.cssText = 'flex-direction:row;align-items:center;justify-content:space-between;';
+    row.className = 'home-project-card';
+
     row.innerHTML = `
-      <div><strong>${item.title}</strong><div class="visual-tile-label">${item.aspectRatio} • ${item.clipCount} clip(s)</div></div>
+      <div class="home-preview"><span class="home-thumb">▣</span></div><div class="home-card-info"><strong>${item.title}</strong><div class="visual-tile-label">${item.aspectRatio} · ${item.clipCount} clips</div></div>
       <div style="display:flex;gap:6px;">
         <button type="button" class="ghost-btn open-proj">Open</button>
         <button type="button" class="ghost-btn del-proj" style="color:#ff948d;">Delete</button>
@@ -2220,13 +2220,15 @@ function openProjectsModal() {
     });
     list.appendChild(row);
   }
-  wrap.append(topRow, list);
-  openModal('Ramu Editor — Projects', wrap);
+  section.append(list);const welcome=document.createElement('h1');welcome.textContent='Good to see you again';const templates=document.createElement('section');templates.className='home-templates';templates.innerHTML='<h2>Get inspired with a template</h2><div class="home-template-grid"></div>';for(const [name,color] of [['YouTube','#3920a5'],['Instagram','#b91aa5'],['Intro & outro','#e57a34'],['Gaming','#541dde'],['Corporate','#294369'],['Slideshows','#7137cc'],['Celebrations','#a62a82'],['Birthday','#c3446c'],['Text overlays','#4836a0']]){const b=document.createElement('button');b.className='home-template';b.innerHTML='<span style="background:'+color+'">✦</span>'+name;b.onclick=()=>{topRow.querySelector('#proj-new').click()};templates.querySelector('.home-template-grid').append(b)}
+  const search=section.querySelector('#home-search');search.oninput=()=>list.querySelectorAll('.home-project-card').forEach(c=>c.hidden=!c.textContent.toLowerCase().includes(search.value.toLowerCase()));wrap.append(welcome,topRow,templates,section);
+  openModal('Ramu Editor — Home', wrap);
+  $('modal-card').classList.add('home-modal');
 }
 
 function openExportModal() {
   const wrap = document.createElement('div');
-  wrap.style.cssText = 'display:flex;flex-direction:column;gap:12px;';
+  wrap.style.cssText='display:flex;flex-direction:column;gap:12px;';
   const mime = pickSupportedWebmMime();
   const dur = getContentDuration();
   wrap.innerHTML = `
@@ -2350,7 +2352,7 @@ function openShortcutsModal() {
 function openDiagnosticsModal() {
   const diag = collectDiagnostics();
   const wrap = document.createElement('div');
-  wrap.style.cssText = 'display:flex;flex-direction:column;gap:12px;';
+  wrap.className='projects-home';
   wrap.innerHTML = `
     <table class="audit-table">
       <tbody>
@@ -2635,13 +2637,13 @@ async function initApp() {
     getState: () => state,
     onSeek: (t) => { setPlaying(false); seekTo(t); },
     onSelectClip: (id,extend,preserve) => {
-      choose(state.project.clips.find(c=>c.id===id),false,extend,preserve);
+      choose(clipPath(id).at(-1),false,extend,preserve);
       document.querySelectorAll('.timeline-clip').forEach(el=>el.classList.toggle('selected',state.multi.has(el.dataset.clipId)));
       renderLeftDrawer();renderRightRailAndDrawer();renderStageAndTime();
     },
     onOpenClip:openWorkspace,
     onMutateClip: (id, patch) => {
-      const clip = state.project.clips.find((c) => c.id === id);
+      const clip = clipPath(id).at(-1);
       if (!clip) return;
       Object.assign(clip, patch);
       timeline.render();
@@ -2671,14 +2673,23 @@ async function initApp() {
   saveProject(state.project);
 
   const loader = $('app-loader');
-  setTimeout(() => {
-    loader.classList.add('fade-out');
-    document.documentElement.classList.remove('async-loader-show-spinner');
-    setTimeout(() => { loader.hidden = true; }, 280);
-  }, 240);
+  const animation = loader.querySelector('video');
+  const showHome = () => openProjectsModal();
+  const hideLoader = () => {
+    const elapsed = performance.now() - window.__loaderStartedAt;
+    setTimeout(() => {
+      loader.classList.add('fade-out');
+      document.documentElement.classList.remove('async-loader-show-spinner');
+      setTimeout(() => { loader.hidden = true; showHome(); }, 280);
+    }, Math.max(0, 4270 - elapsed));
+  };
+  if (animation.readyState >= 1 && animation.duration >= 4.27) hideLoader();
+  else animation.addEventListener('loadedmetadata', hideLoader, { once: true });
+  animation.play().catch(() => {});
 }
 
 window.addEventListener('DOMContentLoaded', () => {
+  window.__loaderStartedAt = performance.now();
   initApp().catch((err) => {
     console.error('Ramu Editor initialization error:', err);
     $('loader-status').textContent = `Initialization error: ${err.message}`;
