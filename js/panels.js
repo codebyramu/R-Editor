@@ -460,6 +460,12 @@ export function renderFiltersPanel({ writeProperty, body, state, clip, thumbSour
       <button type="button" class="mini-pill-btn" id="btn-copy-preset">Copy Look</button>
       <button type="button" class="mini-pill-btn" id="btn-paste-preset">Paste Look</button>
     </div>
+    <div class="filter-pills" id="saved-presets-row" style="margin-top:6px;"></div>
+    <div style="display:flex;gap:6px;align-items:center;margin-top:8px;flex-wrap:wrap;">
+      <label class="tiny-num"><input type="checkbox" id="flt-trim-on" ${clip.filterTrim?.enabled ? 'checked' : ''}> Trim Filter</label>
+      <label class="tiny-num">Start <input id="flt-trim-start" type="number" min="0" max="${clip.duration.toFixed(1)}" step="0.1" value="${(clip.filterTrim?.start ?? 0).toFixed(1)}"></label>
+      <label class="tiny-num">End <input id="flt-trim-end" type="number" min="0" max="${clip.duration.toFixed(1)}" step="0.1" value="${(clip.filterTrim?.end ?? clip.duration).toFixed(1)}"></label>
+    </div>
   `;
   const setsRow = presetBox.querySelector('#filter-sets-row');
   FILTER_SETS.forEach((fs) => {
@@ -475,6 +481,38 @@ export function renderFiltersPanel({ writeProperty, body, state, clip, thumbSour
     });
     setsRow.appendChild(b);
   });
+  const savedRow = presetBox.querySelector('#saved-presets-row');
+  (state.project.customFilterPresets || []).forEach((cp, idx) => {
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    pill.className = 'mini-pill-btn active';
+    pill.textContent = cp.name;
+    pill.title = 'Click to apply, Shift+click to delete';
+    pill.addEventListener('click', (ev) => {
+      if (ev.shiftKey) {
+        state.project.customFilterPresets.splice(idx, 1);
+        renderFiltersPanel({ writeProperty, body, state, clip, thumbSource, cacheKey, renderCatalogThumbnail, commitHistory, onUpdate, buildRangeControl, showToast });
+        return;
+      }
+      commitHistory();
+      Object.assign(clip, cp.patch);
+      onUpdate();
+      showToast(`Applied ${cp.name}`, 'success');
+    });
+    savedRow.appendChild(pill);
+  });
+  const updateTrim = () => {
+    commitHistory();
+    clip.filterTrim = {
+      enabled: presetBox.querySelector('#flt-trim-on').checked,
+      start: Math.max(0, Number(presetBox.querySelector('#flt-trim-start').value) || 0),
+      end: Math.max(0.1, Number(presetBox.querySelector('#flt-trim-end').value) || clip.duration),
+    };
+    onUpdate();
+  };
+  presetBox.querySelector('#flt-trim-on').addEventListener('change', updateTrim);
+  presetBox.querySelector('#flt-trim-start').addEventListener('change', updateTrim);
+  presetBox.querySelector('#flt-trim-end').addEventListener('change', updateTrim);
   presetBox.querySelector('#btn-save-preset').addEventListener('click', () => {
     state.project.customFilterPresets = state.project.customFilterPresets || [];
     const name = `Preset ${state.project.customFilterPresets.length + 1}`;
@@ -491,6 +529,7 @@ export function renderFiltersPanel({ writeProperty, body, state, clip, thumbSour
         tint: clip.tint,
       },
     });
+    renderFiltersPanel({ writeProperty, body, state, clip, thumbSource, cacheKey, renderCatalogThumbnail, commitHistory, onUpdate, buildRangeControl, showToast });
     showToast(`Saved ${name}`, 'success');
   });
   presetBox.querySelector('#btn-copy-preset').addEventListener('click', () => {
@@ -558,10 +597,47 @@ export function renderFiltersPanel({ writeProperty, body, state, clip, thumbSour
   populate();
 }
 
-export function renderAudioDspPanel({ writeProperty, body, state, clip, commitHistory, onUpdate, detachAudioFromSelectedClip, onVisualizerChange, buildRangeControl, showToast }) {
+export function renderAudioDspPanel({ writeProperty, body, state, clip, commitHistory, onUpdate, onSplitClip, detachAudioFromSelectedClip, onVisualizerChange, buildRangeControl, showToast }) {
   body.innerHTML = '';
   clip.audioDsp = clip.audioDsp || {};
   const dsp = clip.audioDsp;
+
+  const editBox = document.createElement('div');
+  editBox.className = 'content-group-box';
+  editBox.innerHTML = '<div class="section-header-row"><span>Clip fades &amp; trimming</span></div>';
+  const maxFade = Math.max(0.1, Math.min(5, clip.duration / 2));
+  editBox.append(
+    buildRangeControl({
+      label: 'Fade in',
+      min: 0,
+      max: maxFade,
+      step: 0.1,
+      value: Math.min(maxFade, clip.fadeIn ?? 0),
+      unit: 's',
+      onChangeCommit: commitHistory,
+      onInput: (value) => { clip.fadeIn = value; onUpdate(); },
+    }),
+    buildRangeControl({
+      label: 'Fade out',
+      min: 0,
+      max: maxFade,
+      step: 0.1,
+      value: Math.min(maxFade, clip.fadeOut ?? 0),
+      unit: 's',
+      onChangeCommit: commitHistory,
+      onInput: (value) => { clip.fadeOut = value; onUpdate(); },
+    }),
+  );
+  const splitButton = document.createElement('button');
+  splitButton.type = 'button';
+  splitButton.className = 'full-ghost-btn';
+  splitButton.textContent = 'Split at playhead';
+  splitButton.addEventListener('click', () => onSplitClip?.());
+  const editHint = document.createElement('p');
+  editHint.className = 'visual-tile-label';
+  editHint.textContent = 'Drag either edge of the clip to trim. Move the playhead inside it to split.';
+  editBox.append(splitButton, editHint);
+  body.appendChild(editBox);
 
   // Quick Toggles & Channels
   const toggleBox = document.createElement('div');
@@ -573,6 +649,7 @@ export function renderAudioDspPanel({ writeProperty, body, state, clip, commitHi
       <button type="button" class="mini-pill-btn${dsp.invertPolarity ? ' active' : ''}" id="aud-inv">Invert Polarity</button>
       <button type="button" class="mini-pill-btn${dsp.monoDownmix ? ' active' : ''}" id="aud-mono">Mono Downmix</button>
       <button type="button" class="mini-pill-btn${dsp.swapChannels ? ' active' : ''}" id="aud-swap">Swap L/R</button>
+      <button type="button" class="mini-pill-btn${dsp.copyChannel ? ' active' : ''}" id="aud-copy">Copy L→R</button>
       <button type="button" class="mini-pill-btn${dsp.midSide ? ' active' : ''}" id="aud-ms">Mid-Side Matrix</button>
       <button type="button" class="mini-pill-btn${dsp.declick ? ' active' : ''}" id="aud-declick">Declick</button>
     </div>
@@ -591,11 +668,12 @@ export function renderAudioDspPanel({ writeProperty, body, state, clip, commitHi
       </select>
     </div>
   `;
-  const bindTog = (id, fn) => toggleBox.querySelector(id).addEventListener('click', () => { commitHistory(); fn(); renderAudioDspPanel({ writeProperty, body, state, clip, commitHistory, onUpdate, detachAudioFromSelectedClip, onVisualizerChange, buildRangeControl, showToast }); onUpdate(); });
+  const bindTog = (id, fn) => toggleBox.querySelector(id).addEventListener('click', () => { commitHistory(); fn(); renderAudioDspPanel({ writeProperty, body, state, clip, commitHistory, onUpdate, onSplitClip, detachAudioFromSelectedClip, onVisualizerChange, buildRangeControl, showToast }); onUpdate(); });
   bindTog('#aud-mute', () => { clip.muted = !clip.muted; });
   bindTog('#aud-inv', () => { dsp.invertPolarity = !dsp.invertPolarity; });
   bindTog('#aud-mono', () => { dsp.monoDownmix = !dsp.monoDownmix; });
   bindTog('#aud-swap', () => { dsp.swapChannels = !dsp.swapChannels; });
+  bindTog('#aud-copy', () => { dsp.copyChannel = !dsp.copyChannel; });
   bindTog('#aud-ms', () => { dsp.midSide = !dsp.midSide; });
   bindTog('#aud-declick', () => { dsp.declick = !dsp.declick; });
   toggleBox.querySelector('#aud-eq-mode').addEventListener('change', (e) => { commitHistory(); dsp.eqMode = e.target.value; onUpdate(); });
@@ -628,7 +706,7 @@ export function renderAudioDspPanel({ writeProperty, body, state, clip, commitHi
     const res = await analyzePeakOffset(asset);
     commitHistory();
     dsp.gain = Math.max(-12, Math.min(12, res.suggestedGainDb));
-    renderAudioDspPanel({ writeProperty, body, state, clip, commitHistory, onUpdate, detachAudioFromSelectedClip, onVisualizerChange, buildRangeControl, showToast });
+    renderAudioDspPanel({ writeProperty, body, state, clip, commitHistory, onUpdate, onSplitClip, detachAudioFromSelectedClip, onVisualizerChange, buildRangeControl, showToast });
     onUpdate();
     showToast(`Mixing Assistant adjusted gain to ${dsp.gain > 0 ? '+' : ''}${dsp.gain} dB`, 'success');
   });
@@ -685,13 +763,16 @@ export function renderTracksNotesPanel({
     <div class="filter-pills" style="margin-bottom:8px;">
       <button type="button" class="mini-pill-btn active" id="tr-add-video">+ Video Track</button>
       <button type="button" class="mini-pill-btn active" id="tr-add-audio">+ Audio Track</button>
+      <button type="button" class="mini-pill-btn active" id="tr-add-text">+ Text Track</button>
     </div>
     <div id="tr-list"></div>
   `;
   const addTrack = (kind) => {
     commitHistory();
-    const id = `${kind}_${Date.now().toString(36).slice(-3)}`;
-    project.tracks[id] = { id, label: `${kind === 'audio' ? 'Audio' : 'Video'} ${order.length + 1}`, kind, muted: false, hidden: false, locked: false, blendMode: 'source-over' };
+    const count = order.filter((trackId) => trackId.startsWith(kind)).length + 1;
+    const id = `${kind}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const label = kind === 'audio' ? 'Audio' : kind === 'text' ? 'Text' : 'Video';
+    project.tracks[id] = { id, label: `${label} ${count}`, kind, muted: false, hidden: false, locked: false, blendMode: 'source-over' };
     if (kind === 'audio') order.push(id); else order.unshift(id);
     project.trackOrder = order;
     renderTracksNotesPanel({ body, state, commitHistory, renderAll, scheduleSave, showToast, onAddMarker, onJumpMarker });
@@ -700,6 +781,7 @@ export function renderTracksNotesPanel({
   };
   trBox.querySelector('#tr-add-video').addEventListener('click', () => addTrack('video'));
   trBox.querySelector('#tr-add-audio').addEventListener('click', () => addTrack('audio'));
+  trBox.querySelector('#tr-add-text').addEventListener('click', () => addTrack('text'));
 
   const trList = trBox.querySelector('#tr-list');
   order.forEach((tid, idx) => {
@@ -715,6 +797,8 @@ export function renderTracksNotesPanel({
           <button type="button" class="mini-pill-btn${tMeta.hidden ? ' active' : ''}" data-act="hide" title="Hide track">👁</button>
           <button type="button" class="mini-pill-btn" data-act="up" ${idx === 0 ? 'disabled' : ''}>↑</button>
           <button type="button" class="mini-pill-btn" data-act="down" ${idx === order.length - 1 ? 'disabled' : ''}>↓</button>
+          <button type="button" class="mini-pill-btn" data-act="ins" title="Insert track below">+↓</button>
+          ${!['text', 'overlay', 'video', 'audio'].includes(tid) ? `<button type="button" class="mini-pill-btn" data-act="del" title="Remove track">✕</button>` : ''}
         </div>
       </div>
       <select class="select-field tr-blend-sel" style="margin-top:4px;font-size:11px;">
@@ -726,6 +810,27 @@ export function renderTracksNotesPanel({
     row.querySelector('[data-act="hide"]').addEventListener('click', () => { commitHistory(); tMeta.hidden = !tMeta.hidden; renderTracksNotesPanel({ body, state, commitHistory, renderAll, scheduleSave, showToast, onAddMarker, onJumpMarker }); renderAll(); scheduleSave(); });
     row.querySelector('[data-act="up"]').addEventListener('click', () => { commitHistory(); [order[idx - 1], order[idx]] = [order[idx], order[idx - 1]]; renderTracksNotesPanel({ body, state, commitHistory, renderAll, scheduleSave, showToast, onAddMarker, onJumpMarker }); renderAll(); scheduleSave(); });
     row.querySelector('[data-act="down"]').addEventListener('click', () => { commitHistory(); [order[idx + 1], order[idx]] = [order[idx], order[idx + 1]]; renderTracksNotesPanel({ body, state, commitHistory, renderAll, scheduleSave, showToast, onAddMarker, onJumpMarker }); renderAll(); scheduleSave(); });
+    row.querySelector('[data-act="ins"]').addEventListener('click', () => {
+      commitHistory();
+      const kind = tid.startsWith('audio') ? 'audio' : tid.startsWith('text') ? 'text' : 'video';
+      const count = order.filter((trackId) => trackId.startsWith(kind)).length + 1;
+      const nid = `${kind}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const label = kind === 'audio' ? 'Audio' : kind === 'text' ? 'Text' : 'Video';
+      project.tracks[nid] = { id: nid, label: `${label} ${count}`, kind, muted: false, hidden: false, locked: false, blendMode: 'source-over' };
+      order.splice(idx + 1, 0, nid);
+      renderTracksNotesPanel({ body, state, commitHistory, renderAll, scheduleSave, showToast, onAddMarker, onJumpMarker });
+      renderAll();
+      scheduleSave();
+    });
+    row.querySelector('[data-act="del"]')?.addEventListener('click', () => {
+      commitHistory();
+      project.trackOrder = order.filter((t) => t !== tid);
+      project.clips = project.clips.filter((c) => c.track !== tid);
+      delete project.tracks[tid];
+      renderTracksNotesPanel({ body, state, commitHistory, renderAll, scheduleSave, showToast, onAddMarker, onJumpMarker });
+      renderAll();
+      scheduleSave();
+    });
     row.querySelector('.tr-blend-sel').addEventListener('change', (e) => { commitHistory(); tMeta.blendMode = e.target.value; renderAll(); scheduleSave(); });
     trList.appendChild(row);
   });

@@ -1,0 +1,10 @@
+{
+  "name": "ramu_editor",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Ramu Editor — locally runnable browser video editor built from restructured frontend assets and independent local editing engines.",
+  "type": "module",
+  "scripts": {
+    "start": "bash ./start.sh"
+  }
+}

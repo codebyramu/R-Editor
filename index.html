@@ -14,16 +14,21 @@
   <!-- Startup Fullscreen Loader -->
   <div class="async-loader-container" id="app-loader" aria-hidden="true" data-testid="index-fullscreen-loader">
     <div class="loader-container">
-      <video class="spinner" data-testid="async-loader-spinner" autoplay muted loop playsinline disablepictureinpicture preload="auto" aria-label="Ramu Editor loading animation">
-        <source src="assets/videos/ramu-animation-logo-dark-made-with-love.webm" type="video/webm">
-      </video>
-      <p class="status-text" id="loader-status">Loading Ramu Editor…</p>
+      <div class="loader-logo-frame">
+        <video class="spinner" data-testid="async-loader-spinner" autoplay muted loop playsinline disablepictureinpicture preload="auto" aria-label="Ramu Editor loading animation">
+          <source src="assets/videos/ramu-animation-logo-dark-made-with-love.webm" type="video/webm">
+        </video>
+        <span class="loader-logo-tagline-mask" aria-hidden="true"></span>
+      </div>
+      <p class="status-text" id="loader-status">Loading Revelution Editor…</p>
     </div>
     <div class="loader-brand" aria-label="Ramu Editor">
       <img src="assets/images/favicon.svg" alt="" width="24" height="24">
       <span>Ramu Editor</span>
     </div>
   </div>
+
+  <main class="projects-home-page" id="projects-home" hidden></main>
 
   <!-- Main Editor Application Shell -->
   <div id="ramu-app" class="app-shell" hidden>
@@ -141,6 +146,9 @@
               <button type="button" class="icon-btn" id="btn-redo" title="Redo (Ctrl+Y)" aria-label="Redo" disabled>
                 <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M16 8H7.5a3.5 3.5 0 1 0 0 7H11"/><path d="M13 5l3 3-3 3"/></svg>
               </button>
+              <button type="button" class="icon-btn" id="btn-center-selected" title="Center selected element (resets position animation)" aria-label="Center selected element" disabled>
+                <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M10 2v4M10 14v4M2 10h4M14 10h4"/><circle cx="10" cy="10" r="4.5"/></svg>
+              </button>
             </div>
 
             <div class="stage-size-pill">
@@ -208,6 +216,7 @@
               <button type="button" class="mini-pill-btn" id="btn-split-all" title="Split all tracks at playhead (Shift+S)">Split All</button>
               <button type="button" class="mini-pill-btn" id="btn-add-marker" title="Add timeline marker (M)">Marker</button>
               <button type="button" class="mini-pill-btn" id="btn-voiceover" title="Record voiceover into timeline">Voiceover</button>
+              <button type="button" class="mini-pill-btn" id="btn-add-track" title="Add a video track">+ Video</button>
             </div>
 
             <div class="transport-center">
@@ -231,6 +240,8 @@
               <div class="workspace-tabs" id="workspace-tabs" role="tablist" aria-label="Workspace mode">
                 <button type="button" class="workspace-tab-btn active" data-workspace="timeline">Timeline</button>
                 <button type="button" class="workspace-tab-btn" data-workspace="keyframes">◇ Keyframes</button>
+                <button type="button" class="workspace-tab-btn" data-workspace="curve">∿ Curves</button>
+                <button type="button" class="workspace-tab-btn" data-workspace="dopesheet">▦ Dope Sheet</button>
               </div>
               <button type="button" class="icon-btn" id="btn-loop-toggle" title="Loop playback">
                 <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12.5 3l2.5 2.5-2.5 2.5"/><path d="M3 9V7.5a2 2 0 0 1 2-2h10"/><path d="M5.5 15L3 12.5 5.5 10"/><path d="M15 9v1.5a2 2 0 0 1-2 2H3"/></svg>

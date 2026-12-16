@@ -104,12 +104,18 @@ class AudioDspEngine {
       const bass = ctx.createBiquadFilter();
       bass.type = 'lowshelf';
       bass.frequency.value = 180;
+      const lowMidEq = ctx.createBiquadFilter();
+      lowMidEq.type = 'peaking';
+      lowMidEq.frequency.value = 420;
       const midEq = ctx.createBiquadFilter();
       midEq.type = 'peaking';
       midEq.frequency.value = 1000;
+      const highMidEq = ctx.createBiquadFilter();
+      highMidEq.type = 'peaking';
+      highMidEq.frequency.value = 2800;
       const treble = ctx.createBiquadFilter();
       treble.type = 'highshelf';
-      treble.frequency.value = 3600;
+      treble.frequency.value = 4200;
       const hpf = ctx.createBiquadFilter();
       hpf.type = 'highpass';
       hpf.frequency.value = 20;
@@ -119,6 +125,23 @@ class AudioDspEngine {
       const extraFilter = ctx.createBiquadFilter();
       extraFilter.type = 'allpass';
       const compressor = ctx.createDynamicsCompressor();
+
+      // Stereo Channel Routing Matrix (L->L, R->L, L->R, R->R) for Mono / Swap / Copy / Mid-Side / Stereo Enhancer
+      const splitter = ctx.createChannelSplitter(2);
+      const merger = ctx.createChannelMerger(2);
+      const ll = ctx.createGain();
+      const rl = ctx.createGain();
+      const lr = ctx.createGain();
+      const rr = ctx.createGain();
+      splitter.connect(ll, 0);
+      splitter.connect(lr, 0);
+      splitter.connect(rl, 1);
+      splitter.connect(rr, 1);
+      ll.connect(merger, 0, 0);
+      rl.connect(merger, 0, 0);
+      lr.connect(merger, 0, 1);
+      rr.connect(merger, 0, 1);
+
       const delay = ctx.createDelay(1.5);
       delay.delayTime.value = 0.24;
       const delayWet = ctx.createGain();
@@ -130,20 +153,23 @@ class AudioDspEngine {
       const reverbWet = ctx.createGain();
       reverbWet.gain.value = 0;
 
-      // Chain: src -> hpf -> lpf -> extraFilter -> bass -> midEq -> treble -> compressor -> panner
+      // Chain: src -> hpf -> lpf -> extraFilter -> bass -> lowMidEq -> midEq -> highMidEq -> treble -> compressor -> panner -> splitter/merger
       src.connect(hpf);
       hpf.connect(lpf);
       lpf.connect(extraFilter);
       extraFilter.connect(bass);
-      bass.connect(midEq);
-      midEq.connect(treble);
+      bass.connect(lowMidEq);
+      lowMidEq.connect(midEq);
+      midEq.connect(highMidEq);
+      highMidEq.connect(treble);
       treble.connect(compressor);
       compressor.connect(panner);
+      panner.connect(splitter);
 
-      panner.connect(dryWet);
-      panner.connect(delay);
+      merger.connect(dryWet);
+      merger.connect(delay);
       delay.connect(delayWet);
-      panner.connect(reverb);
+      merger.connect(reverb);
       reverb.connect(reverbWet);
 
       dryWet.connect(gainNode);
@@ -152,8 +178,8 @@ class AudioDspEngine {
       gainNode.connect(this.masterGain);
 
       const graph = {
-        el: mediaEl, src, gainNode, panner, bass, midEq, treble, hpf, lpf,
-        extraFilter, compressor, delay, delayWet, reverb, reverbWet, shimmerBuilt: false,
+        el: mediaEl, src, gainNode, panner, bass, lowMidEq, midEq, highMidEq, treble, hpf, lpf,
+        extraFilter, compressor, ll, rl, lr, rr, delay, delayWet, reverb, reverbWet, shimmerBuilt: false,
       };
       this.nodes.set(clipId, graph);
       return graph;
@@ -201,15 +227,52 @@ class AudioDspEngine {
       g.extraFilter.type = 'allpass';
     }
 
-    if (dsp.eqMode && dsp.eqMode !== 'none') {
+    if (dsp.eqMode === '3band') {
+      g.lowMidEq.gain.setTargetAtTime(2, now, 0.02);
       g.midEq.gain.setTargetAtTime(dsp.eqMid ?? 4, now, 0.02);
+      g.highMidEq.gain.setTargetAtTime(2, now, 0.02);
+    } else if (dsp.eqMode === '15band') {
+      g.lowMidEq.gain.setTargetAtTime(3.5, now, 0.02);
+      g.midEq.gain.setTargetAtTime(dsp.eqMid ?? 5, now, 0.02);
+      g.highMidEq.gain.setTargetAtTime(3.5, now, 0.02);
+    } else if (dsp.eqMode === 'parametric') {
+      g.lowMidEq.gain.setTargetAtTime(-2, now, 0.02);
+      g.midEq.gain.setTargetAtTime(dsp.eqMid ?? 6, now, 0.02);
+      g.highMidEq.gain.setTargetAtTime(3, now, 0.02);
     } else {
+      g.lowMidEq.gain.setTargetAtTime(0, now, 0.02);
       g.midEq.gain.setTargetAtTime(0, now, 0.02);
+      g.highMidEq.gain.setTargetAtTime(0, now, 0.02);
     }
 
+    // Channel routing matrix: monoDownmix, swapChannels, copyChannel, midSide, stereoEnhancer
+    let ll = 1, rl = 0, lr = 0, rr = 1;
+    if (dsp.monoDownmix) {
+      ll = 0.5; rl = 0.5; lr = 0.5; rr = 0.5;
+    } else if (dsp.swapChannels) {
+      ll = 0; rl = 1; lr = 1; rr = 0;
+    } else if (dsp.copyChannel) {
+      ll = 1; rl = 0; lr = 1; rr = 0;
+    } else if (dsp.midSide || (dsp.stereoEnhancer ?? 0) > 0) {
+      const wid = 1 + ((dsp.stereoEnhancer ?? 0) / 100) * 0.7 + (dsp.midSide ? 0.35 : 0);
+      ll = (1 + wid) * 0.5;
+      rl = (1 - wid) * 0.5;
+      lr = (1 - wid) * 0.5;
+      rr = (1 + wid) * 0.5;
+    }
+    g.ll.gain.setTargetAtTime(ll, now, 0.02);
+    g.rl.gain.setTargetAtTime(rl, now, 0.02);
+    g.lr.gain.setTargetAtTime(lr, now, 0.02);
+    g.rr.gain.setTargetAtTime(rr, now, 0.02);
+
     const compPct = (dsp.compressor ?? 0) / 100;
-    g.compressor.threshold.setTargetAtTime((dsp.limiter ?? 0) < 0 ? dsp.limiter : -24 * compPct - (dsp.noiseGate ? 8 : 0), now, 0.02);
-    g.compressor.ratio.setTargetAtTime(compPct > 0 || (dsp.limiter ?? 0) < 0 ? 1 + compPct * 11 : 1, now, 0.02);
+    const expPct = (dsp.expander ?? 0) / 100;
+    const gatePct = (dsp.noiseGate ?? 0) / 100;
+    g.compressor.threshold.setTargetAtTime((dsp.limiter ?? 0) < 0 ? dsp.limiter : -24 * compPct - gatePct * 18, now, 0.02);
+    g.compressor.ratio.setTargetAtTime(compPct > 0 || (dsp.limiter ?? 0) < 0 ? 1 + compPct * 11 : (expPct > 0 ? Math.max(1, 1 + expPct * 3) : 1), now, 0.02);
+    if (dsp.declick) {
+      g.hpf.frequency.setTargetAtTime(Math.max(45, dsp.highPass ?? 20), now, 0.02);
+    }
 
     const delWet = (dsp.delay ?? 0) / 100;
     g.delayWet.gain.setTargetAtTime(delWet * 0.65, now, 0.02);

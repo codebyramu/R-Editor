@@ -203,57 +203,82 @@ export function applyLutToPixels(data, lut) {
   }
 }
 
-export function applyAdvancedColorPixels(data, grading) {
-  const gamma = Math.max(0.2, Math.min(3, grading.gamma ?? 1));
-  const gain = (grading.gain ?? 100) / 100;
-  const offset = (grading.offset ?? 0) * 2.55;
-  const vibrance = (grading.vibrance ?? 0) / 100;
-  const highlights = (grading.highlights ?? 0) * 1.4;
-  const shadows = (grading.shadows ?? 0) * 1.4;
-  const whites = (grading.whites ?? 0) * 1.2;
-  const blacks = (grading.blacks ?? 0) * 1.2;
-  const tint = grading.tint ?? 0;
-  const rMul = (grading.rgbR ?? 100) / 100;
-  const gMul = (grading.rgbG ?? 100) / 100;
-  const bMul = (grading.rgbB ?? 100) / 100;
+function hexTintOffset(hex = '#808080', strength = 0.65) {
+  const c = hex.replace('#', '');
+  if (c.length !== 6) return [0, 0, 0];
+  return [
+    (parseInt(c.slice(0, 2), 16) - 128) * strength,
+    (parseInt(c.slice(2, 4), 16) - 128) * strength,
+    (parseInt(c.slice(4, 6), 16) - 128) * strength,
+  ];
+}
+
+export function applyAdvancedColorPixels(data, clip) {
+  const g = clip.grading ? { ...clip, ...clip.grading } : clip;
+  const gammaRaw = g.gamma ?? 100;
+  const gamma = Math.max(0.2, Math.min(3, gammaRaw > 10 ? gammaRaw / 100 : gammaRaw));
+  const gain = (g.gain ?? 100) / 100;
+  const offset = (g.offset ?? 0) * 2.55;
+  const vibrance = (g.vibrance ?? 0) / 100;
+  const highlights = (g.highlights ?? 0) * 1.4;
+  const shadows = (g.shadows ?? 0) * 1.4;
+  const whites = (g.whites ?? 0) * 1.2;
+  const blacks = (g.blacks ?? 0) * 1.2;
+  const tint = g.tint ?? 0;
+  const rMul = (g.rgbR ?? 100) / 100;
+  const gMul = (g.rgbG ?? 100) / 100;
+  const bMul = (g.rgbB ?? 100) / 100;
+  const hslLight = (g.hslLightness ?? 0) * 2.2;
+  const curveMid = (g.curveMid ?? 0) * 1.1;
+  const [liftR, liftG, liftB] = g.wheelLift ? hexTintOffset(g.wheelLift, 0.5) : [0, 0, 0];
+  const [gamR, gamG, gamB] = g.wheelGamma ? hexTintOffset(g.wheelGamma, 0.5) : [0, 0, 0];
+  const [gainR, gainG, gainB] = g.wheelGain ? hexTintOffset(g.wheelGain, 0.5) : [0, 0, 0];
   const invGamma = 1 / gamma;
 
   for (let i = 0; i < data.length; i += 4) {
     if (data[i + 3] === 0) continue;
     let r = data[i] * rMul;
-    let g = data[i + 1] * gMul + tint * 0.6;
+    let gr = data[i + 1] * gMul + tint * 0.6;
     let b = data[i + 2] * bMul - tint * 0.4;
 
-    const l = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-    if (l > 0.65) { r += highlights + whites; g += highlights + whites; b += highlights + whites; }
-    else if (l < 0.35) { r += shadows - blacks; g += shadows - blacks; b += shadows - blacks; }
+    const l = (0.299 * r + 0.587 * gr + 0.114 * b) / 255;
+    if (l > 0.65) { r += highlights + whites + gainR; gr += highlights + whites + gainG; b += highlights + whites + gainB; }
+    else if (l < 0.35) { r += shadows - blacks + liftR; gr += shadows - blacks + liftG; b += shadows - blacks + liftB; }
+    else { r += curveMid + gamR; gr += curveMid + gamG; b += curveMid + gamB; }
+
+    if (hslLight !== 0) { r += hslLight; gr += hslLight; b += hslLight; }
 
     if (vibrance !== 0) {
-      const mx = Math.max(r, g, b);
-      const avg = (r + g + b) / 3;
+      const mx = Math.max(r, gr, b);
+      const avg = (r + gr + b) / 3;
       const amt = ((Math.abs(mx - avg) * 2) / 255) * -vibrance;
       r += (mx - r) * amt;
-      g += (mx - g) * amt;
+      gr += (mx - gr) * amt;
       b += (mx - b) * amt;
     }
 
     r = Math.pow(Math.max(0, Math.min(1, (r * gain + offset) / 255)), invGamma) * 255;
-    g = Math.pow(Math.max(0, Math.min(1, (g * gain + offset) / 255)), invGamma) * 255;
+    gr = Math.pow(Math.max(0, Math.min(1, (gr * gain + offset) / 255)), invGamma) * 255;
     b = Math.pow(Math.max(0, Math.min(1, (b * gain + offset) / 255)), invGamma) * 255;
 
     data[i] = r < 0 ? 0 : r > 255 ? 255 : r;
-    data[i + 1] = g < 0 ? 0 : g > 255 ? 255 : g;
+    data[i + 1] = gr < 0 ? 0 : gr > 255 ? 255 : gr;
     data[i + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
   }
 }
 
 export function hasAdvancedGrading(clip) {
-  const g = clip.grading;
+  const g = clip.grading ? { ...clip, ...clip.grading } : clip;
   if (!g) return false;
+  const gammaNorm = (g.gamma ?? 100) > 10 ? (g.gamma ?? 100) / 100 : (g.gamma ?? 1);
   return (
-    (g.gamma ?? 1) !== 1 || (g.gain ?? 100) !== 100 || (g.offset ?? 0) !== 0 ||
+    Math.abs(gammaNorm - 1) > 0.02 || (g.gain ?? 100) !== 100 || (g.offset ?? 0) !== 0 ||
     (g.vibrance ?? 0) !== 0 || (g.highlights ?? 0) !== 0 || (g.shadows ?? 0) !== 0 ||
     (g.whites ?? 0) !== 0 || (g.blacks ?? 0) !== 0 || (g.tint ?? 0) !== 0 ||
-    (g.rgbR ?? 100) !== 100 || (g.rgbG ?? 100) !== 100 || (g.rgbB ?? 100) !== 100
+    (g.rgbR ?? 100) !== 100 || (g.rgbG ?? 100) !== 100 || (g.rgbB ?? 100) !== 100 ||
+    (g.hslLightness ?? 0) !== 0 || (g.curveMid ?? 0) !== 0 ||
+    Boolean(g.wheelLift && g.wheelLift !== '#808080') ||
+    Boolean(g.wheelGamma && g.wheelGamma !== '#808080') ||
+    Boolean(g.wheelGain && g.wheelGain !== '#808080')
   );
 }

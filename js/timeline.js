@@ -44,6 +44,7 @@ export class TimelineController {
     onMutateClip,
     onCommitHistory,
     onDropAsset,
+    onCreateTrack,
     onContextMenu,
     onCutTransitionClick,
     onDeleteGap,
@@ -62,6 +63,7 @@ export class TimelineController {
     this.onMutateClip = onMutateClip;
     this.onCommitHistory = onCommitHistory;
     this.onDropAsset = onDropAsset;
+    this.onCreateTrack = onCreateTrack;
     this.onContextMenu = onContextMenu;
     this.onCutTransitionClick = onCutTransitionClick;
     this.onDeleteGap = onDeleteGap;
@@ -142,19 +144,27 @@ export class TimelineController {
 
   attachLaneDropHandlers(laneEl) {
     laneEl.addEventListener('dragover', (ev) => {
+      if (!Array.from(ev.dataTransfer.types).includes('text/ramu-asset-id')) return;
       ev.preventDefault();
-      laneEl.classList.add('drag-target');
+      const rect = laneEl.getBoundingClientRect();
+      const insertBefore = ev.clientY - rect.top <= 10;
+      laneEl.classList.toggle('new-track-before', insertBefore);
+      laneEl.classList.toggle('drag-target', !insertBefore);
     });
-    laneEl.addEventListener('dragleave', () => laneEl.classList.remove('drag-target'));
+    laneEl.addEventListener('dragleave', (ev) => {
+      if (ev.relatedTarget && laneEl.contains(ev.relatedTarget)) return;
+      laneEl.classList.remove('drag-target', 'new-track-before');
+    });
     laneEl.addEventListener('drop', (ev) => {
       ev.preventDefault();
-      laneEl.classList.remove('drag-target');
+      const insertBeforeTrackId = laneEl.classList.contains('new-track-before') ? laneEl.dataset.track : null;
+      laneEl.classList.remove('drag-target', 'new-track-before');
       const assetId = ev.dataTransfer.getData('text/ramu-asset-id');
       if (!assetId) return;
       const rect = laneEl.getBoundingClientRect();
       const { pxPerSec } = this.getState();
       const dropTime = Math.max(0, (ev.clientX - rect.left) / pxPerSec);
-      this.onDropAsset(assetId, laneEl.dataset.track, dropTime);
+      this.onDropAsset(assetId, laneEl.dataset.track, dropTime, insertBeforeTrackId);
     });
   }
 
@@ -395,27 +405,48 @@ export class TimelineController {
       // Drag clip (+ group members if grouped + auto-overlap crossfade)
       el.addEventListener('pointerdown', (ev) => {
         if (ev.button !== 0 || ev.target.classList.contains('clip-trim-handle') || ev.target.classList.contains('clip-gain-line') || ev.target.classList.contains('clip-fade-handle')) return;
+        ev.preventDefault();
         ev.stopPropagation();
         const keepSelection=this.getState().multi?.has(clip.id) && !ev.shiftKey;
         this.onSelectClip(clip.id,ev.shiftKey,keepSelection);
         if (trackLocked || ev.shiftKey) return;
 
         const startX = ev.clientX;
+        const startY = ev.clientY;
         const origStart = clip.start;
+        let currentTrack = clip.track;
+        const clipKind = clip.track.startsWith('text') ? 'text'
+          : clip.track.startsWith('audio') ? 'audio' : 'video';
         const selected=this.getState().multi;
         const groupPeers=project.clips.filter(c=>c.id!==clip.id && !project.tracks?.[c.track]?.locked &&
           (selected?.has(c.id) || (clip.groupId && c.groupId===clip.groupId))).map(c=>({id:c.id,origStart:c.start}));
         const excluded=new Set([clip.id,...groupPeers.map(c=>c.id)]);
         const snapPoints=this.findSnapPoints({...project,clips:project.clips.filter(c=>!excluded.has(c.id))},clip.id,currentTime);
         let moved = false;
+        let insertBeforeTrackId = null;
 
         const onMove = (mEv) => {
           const dx = mEv.clientX - startX;
-          if (Math.abs(dx) > 3 && !moved) {
+          const dy = mEv.clientY - startY;
+          if ((Math.abs(dx) > 3 || Math.abs(dy) > 3) && !moved) {
             this.onCommitHistory();
             moved = true;
           }
           if (!moved) return;
+
+          const hoveredLane = [...this.lanesEl.querySelectorAll('.track-lane')].find((candidate) => {
+            const rect = candidate.getBoundingClientRect();
+            return mEv.clientX >= rect.left && mEv.clientX <= rect.right
+              && mEv.clientY >= rect.top && mEv.clientY <= rect.bottom;
+          });
+          const targetTrack = hoveredLane?.dataset.track;
+          const targetKind = targetTrack?.startsWith('text') ? 'text'
+            : targetTrack?.startsWith('audio') ? 'audio'
+              : targetTrack?.startsWith('overlay') || targetTrack?.startsWith('video') ? 'video' : null;
+          const canDropOnLane = targetTrack && targetKind === clipKind && !project.tracks?.[targetTrack]?.locked;
+          const nextTrack = canDropOnLane ? targetTrack : currentTrack;
+          insertBeforeTrackId = canDropOnLane && mEv.clientY - hoveredLane.getBoundingClientRect().top <= 10
+            ? targetTrack : null;
 
           const rawStart = Math.max(0, origStart + dx / pxPerSec);
           const startSnap = this.applySnap(rawStart, snapPoints, pxPerSec, snapEnabled);
@@ -440,7 +471,13 @@ export class TimelineController {
 
           nextStart=Math.max(nextStart,...groupPeers.map(p=>origStart-p.origStart));
           const delta = nextStart - origStart;
-          this.onMutateClip(clip.id, { start: nextStart });
+          this.onMutateClip(clip.id, { start: nextStart, track: nextTrack });
+          currentTrack = nextTrack;
+          this.lanesEl.querySelectorAll('.track-lane.drag-target, .track-lane.new-track-before')
+            .forEach((lane) => lane.classList.remove('drag-target', 'new-track-before'));
+          const destinationLane = [...this.lanesEl.querySelectorAll('.track-lane')]
+            .find((lane) => lane.dataset.track === nextTrack);
+          destinationLane?.classList.add(insertBeforeTrackId ? 'new-track-before' : 'drag-target');
           for (const peer of groupPeers) {
             this.onMutateClip(peer.id, { start: Math.max(0, peer.origStart + delta) });
           }
@@ -449,9 +486,15 @@ export class TimelineController {
 
         const onUp = () => {
           this.snapGuideEl.hidden = true;
+          this.lanesEl.querySelectorAll('.track-lane.drag-target, .track-lane.new-track-before')
+            .forEach((lane) => lane.classList.remove('drag-target', 'new-track-before'));
+          if (insertBeforeTrackId && this.onCreateTrack) {
+            const newTrackId = this.onCreateTrack(clipKind, insertBeforeTrackId);
+            if (newTrackId) this.onMutateClip(clip.id, { track: newTrackId });
+          }
           if(!moved && keepSelection && selected?.size>1)this.onSelectClip(clip.id);
           // Automatic Overlap Transition check
-          if (moved && clip.track !== 'text') {
+          if (moved && !clip.track.startsWith('text')) {
             const overlaps = project.clips.some((other) =>
               other.id !== clip.id && other.track === clip.track
               && other.start < clip.start && other.start + other.duration > clip.start + 0.08,

@@ -461,15 +461,50 @@ export class StageRenderer {
       ctx.shadowOffsetY = 2;
     }
 
+    const hasHtml = textCfg.richHtml && /<\/?(b|i|u|span)/i.test(textStr);
     lines.forEach((line, idx) => {
       const y = (idx - (lines.length - 1) / 2) * lineHeight;
-      if ((textCfg.outlineWidth || 0) > 0) {
-        ctx.lineWidth = textCfg.outlineWidth;
-        ctx.strokeStyle = textCfg.outlineColor || '#090911';
-        ctx.strokeText(line, 0, y);
+      if (!hasHtml) {
+        if ((textCfg.outlineWidth || 0) > 0) {
+          ctx.lineWidth = textCfg.outlineWidth;
+          ctx.strokeStyle = textCfg.outlineColor || '#090911';
+          ctx.strokeText(line, 0, y);
+        }
+        ctx.fillStyle = textCfg.color || '#ffffff';
+        ctx.fillText(line, 0, y);
+      } else {
+        // Parse lightweight inline Rich Text spans (<b>, <i>, <span style="color:...">)
+        const doc = new DOMParser().parseFromString(`<div>${line}</div>`, 'text/html');
+        const runs = [];
+        const walk = (n, cur) => {
+          if (n.nodeType === 3) {
+            if (n.textContent) runs.push({ txt: n.textContent, ...cur });
+          } else if (n.nodeType === 1) {
+            const tag = n.tagName;
+            const next = {
+              bold: cur.bold || tag === 'B' || tag === 'STRONG',
+              italic: cur.italic || tag === 'I' || tag === 'EM',
+              color: (tag === 'SPAN' && n.style?.color) ? n.style.color : cur.color,
+            };
+            n.childNodes.forEach((ch) => walk(ch, next));
+          }
+        };
+        walk(doc.body.firstChild, { bold: fontWeight === '700' || fontWeight === '800', italic: Boolean(textCfg.italic), color: textCfg.color || '#ffffff' });
+        const widths = runs.map((r) => {
+          ctx.font = `${r.italic ? 'italic' : 'normal'} ${r.bold ? '800' : '500'} ${fontSize}px ${fontFamily}`;
+          return ctx.measureText(r.txt).width;
+        });
+        const tot = widths.reduce((a, b) => a + b, 0);
+        let curX = align === 'left' ? 0 : align === 'right' ? -tot : -tot / 2;
+        ctx.textAlign = 'left';
+        runs.forEach((r, ri) => {
+          ctx.font = `${r.italic ? 'italic' : 'normal'} ${r.bold ? '800' : '500'} ${fontSize}px ${fontFamily}`;
+          ctx.fillStyle = r.color;
+          ctx.fillText(r.txt, curX, y);
+          curX += widths[ri];
+        });
+        ctx.textAlign = align;
       }
-      ctx.fillStyle = textCfg.color || '#ffffff';
-      ctx.fillText(line, 0, y);
     });
 
     if (textCfg.secondaryText) {
@@ -520,8 +555,10 @@ export class StageRenderer {
         el.volume = Math.min(1, effectiveGain);
       }
 
-      const ramp = evaluateSpeedRamp(clip, localTime);
-      const speed = (clip.speed ?? 1) * ramp;
+      const pitchSt = clip.audioDsp?.pitch ?? 0;
+      const pitchRatio = pitchSt !== 0 ? Math.pow(2, pitchSt / 12) : 1;
+      if ('preservesPitch' in el) el.preservesPitch = pitchSt === 0;
+      const speed = evaluateSpeedRamp(clip, localTime) * pitchRatio;
       if (Math.abs(el.playbackRate - speed) > 0.02) el.playbackRate = Math.max(0.25, Math.min(4, speed));
 
       const targetMediaTime = (clip.trimStart || 0) + localTime * (clip.speed ?? 1);

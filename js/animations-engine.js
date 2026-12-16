@@ -53,6 +53,8 @@ export const CURVE_PRESETS = {
   Bounce: { p1x: 0.3, p1y: 0.9, p2x: 0.6, p2y: 1.1, mode: 'Bounce', dir: 'Ease Out' },
 };
 
+export const CURVE_PRESET_LIST = Object.entries(CURVE_PRESETS).map(([id, cfg]) => ({ id, label: id, ...cfg }));
+
 function solveCubicBezier(t, p1x, p1y, p2x, p2y) {
   const cx = 3 * p1x;
   const bx = 3 * (p2x - p1x) - cx;
@@ -218,10 +220,16 @@ export function isFilterActiveAtTime(clip, localTime) {
 
 export function evaluateSpeedRamp(clip, localTime) {
   const kf = clip.keyframes?.speed;
+  let rampMul = 1;
+  const p = Math.max(0, Math.min(1, localTime / Math.max(0.2, clip.duration || 1)));
+  if (clip.speedRamp === 'rampIn') rampMul = 2.0 - 1.5 * p;
+  else if (clip.speedRamp === 'rampOut') rampMul = 0.5 + 1.5 * p;
+  else if (clip.speedRamp === 'pulseRamp') rampMul = 1.35 - 0.85 * Math.sin(p * Math.PI);
+
   if (Array.isArray(kf) && kf.length > 0) {
-    return Math.max(0.2, Math.min(4, evaluateKeyframes(kf, localTime, clip.speed ?? 1)));
+    return Math.max(0.2, Math.min(4, evaluateKeyframes(kf, localTime, clip.speed ?? 1) * rampMul));
   }
-  return clip.speed ?? 1;
+  return Math.max(0.2, Math.min(4, (clip.speed ?? 1) * rampMul));
 }
 
 export class MotionRecorder {
