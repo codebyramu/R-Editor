@@ -165,6 +165,42 @@ function updateHistoryButtons() {
   dom.btnRedo.disabled = !history.canRedo();
 }
 
+function addTimelineTrack(kind, beforeTrackId = null, { recordHistory = true, refresh = true } = {}) {
+  const project = state.project;
+  const order = project.trackOrder || (project.trackOrder = ['text', 'overlay', 'video', 'audio']);
+  const tracks = project.tracks || (project.tracks = {});
+  const count = order.filter((id) => id.startsWith(kind)).length + 1;
+  let id;
+  do {
+    id = `${kind}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  } while (tracks[id]);
+
+  if (recordHistory) commitHistory();
+  tracks[id] = {
+    id,
+    label: `${kind[0].toUpperCase()}${kind.slice(1)} ${count}`,
+    kind: kind === 'text' ? 'text' : kind === 'audio' ? 'audio' : 'video',
+    muted: false,
+    hidden: false,
+    locked: false,
+    blendMode: 'source-over',
+  };
+  if (beforeTrackId) {
+    const insertAt = order.indexOf(beforeTrackId);
+    order.splice(insertAt < 0 ? order.length : insertAt, 0, id);
+  } else if (kind === 'audio') {
+    order.push(id);
+  } else {
+    const firstAudio = order.findIndex((trackId) => trackId.startsWith('audio'));
+    order.splice(firstAudio < 0 ? order.length : firstAudio, 0, id);
+  }
+  if (refresh) {
+    renderAll();
+    scheduleSave();
+  }
+  return id;
+}
+
 function applySnapshot(snap) {
   if (!snap) return;
   state.key=null;
@@ -414,15 +450,30 @@ function updateTimelineActionButtons() {
   const clip = getSelectedClip();
   dom.btnDuplicate.disabled = !clip;
   dom.btnDeleteClip.disabled = !clip;
+  $('btn-center-selected').disabled = !clip || clip.track.startsWith('audio');
   const canSplit = clip && state.currentTime > startOf(clip)+0.05 && state.currentTime < startOf(clip)+clip.duration-0.05;
   dom.btnSplit.disabled = !canSplit;
+}
+
+function centerSelectedClip() {
+  const clip = getSelectedClip();
+  if (!clip) return;
+  commitHistory();
+  const properties = state.camera ? ['cameraX', 'cameraY'] : ['x', 'y'];
+  for (const prop of properties) {
+    clip[prop] = 0;
+    if (clip.keyframes?.[prop]) delete clip.keyframes[prop];
+  }
+  renderAll();
+  scheduleSave();
+  showToast('Selected element centered', 'success');
 }
 
 function renderStageOverlayBox() {
   const layer = $('stage-overlay-layer');
   layer.innerHTML = '';
   const clip = getSelectedClip();
-  if (!clip || clip.track === 'audio') return;
+  if (!clip || clip.track.startsWith('audio')) return;
   if (state.currentTime < startOf(clip) || state.currentTime > startOf(clip) + clip.duration) return;
 
   const box = document.createElement('div');
@@ -489,18 +540,13 @@ function renderStageOverlayBox() {
           (scale * Math.hypot(mEv.clientX - centerX, mEv.clientY - centerY)) / dist,
         );
       else {
-        const delta = matrix
-          .inverse()
-          .transformPoint(
-            new DOMPoint(
-              ((mEv.clientX - startX) / rect.width) * 100,
-              ((mEv.clientY - startY) / rect.height) * 100,
-              0,
-              0,
-            ),
-          );
-        writeProperty(clip, props[0], x + delta.x);
-        writeProperty(clip, props[1], y + delta.y);
+        const stageX = Math.max(8, Math.min(92, cx + ((mEv.clientX - startX) / rect.width) * 100));
+        const stageY = Math.max(8, Math.min(92, cy + ((mEv.clientY - startY) / rect.height) * 100));
+        const inverse = matrix.inverse();
+        const localStart = inverse.transformPoint(new DOMPoint(cx, cy));
+        const localPosition = inverse.transformPoint(new DOMPoint(stageX, stageY));
+        writeProperty(clip, props[0], x + localPosition.x - localStart.x);
+        writeProperty(clip, props[1], y + localPosition.y - localStart.y);
       }
       renderStageAndTime();
     };
@@ -640,8 +686,8 @@ function insertClip(clip) {
   if(root && !root.children)openWorkspace(clip);else choose(clip);
 }
 
-function addAssetToTimeline(asset, preferredTrack = null, startTime = null) {
-  commitHistory();
+function addAssetToTimeline(asset, preferredTrack = null, startTime = null, recordHistory = true) {
+  if (recordHistory) commitHistory();
   const clip = createClipFromAsset(asset, preferredTrack, startTime);
   insertClip(clip);
   if (!state.activeRightTab) state.activeRightTab = clip.track === 'audio' ? 'audio' : 'colors';
@@ -1741,6 +1787,7 @@ function renderRightRailAndDrawer() {
       clip,
       commitHistory,
       onUpdate,
+      onSplitClip: splitSelectedClip,
       detachAudioFromSelectedClip,
       onVisualizerChange: (mode) => {
         state.stageVisualizerMode = mode;
@@ -2018,15 +2065,21 @@ function renderMotionPanel() {
   }
   const root = workspaceRoot(),
     target = getSelectedClip();
-  const rows = root?.children
-    ? [
-        { clip: root, start: 0, camera: true },
-        ...root.children.map((clip) => ({ clip, start: clip.start - (root.trimStart || 0), camera: false })),
-        { clip: root, start: 0, camera: false },
-      ]
-    : root
-      ? [{ clip: root, start: 0, camera: false }]
-      : [];
+  const rows = [];
+  if (root?.children) {
+    rows.push({ clip: root, start: 0, camera: true });
+    const appendChildren = (children, parentOffset) => {
+      for (const clip of children) {
+        const start = parentOffset + clip.start - (clip.motionOffset || 0);
+        rows.push({ clip, start, camera: false });
+        if (clip.children && state.expanded.has(`children:${clip.id}`)) {
+          appendChildren(clip.children, start - (clip.trimStart || 0));
+        }
+      }
+    };
+    appendChildren(root.children, -(root.trimStart || 0));
+    rows.push({ clip: root, start: 0, camera: false });
+  } else if (root) rows.push({ clip: root, start: 0, camera: false });
   state.keyAction = (action) => {
     const ref = state.key,
       keys = target?.keyframes?.[ref?.prop],
@@ -2151,13 +2204,22 @@ function closeModal() {
 }
 
 function openProjectsModal() {
+  if (!$('ramu-app').hidden) saveProject(state.project);
+  const page = $('projects-home');
   const wrap = document.createElement('div');
-  wrap.className='projects-home';
+  wrap.className = 'home-page-content';
+  const enterEditor = () => {
+    page.hidden = true;
+    $('ramu-app').hidden = false;
+    syncHeaderFromProject();
+    syncViewportAspectRatio();
+    renderAll();
+  };
   const topRow = document.createElement('div');
   topRow.className='home-actions';
   topRow.innerHTML = `
-    <button type="button" class="primary-btn" id="proj-new">+ Create new video</button>
-    <button type="button" class="ghost-btn" id="proj-export-json">Import / export project</button>
+    <button type="button" class="primary-btn" id="proj-new">＋ Create new video</button>
+    <button type="button" class="ghost-btn" id="proj-export-json">Export current project</button>
   `;
   topRow.querySelector('#proj-new').addEventListener('click', () => {
     state.rootId=null;state.multi.clear();state.key=null;motionRecorder.stop();state.workspaceMode='timeline';
@@ -2165,11 +2227,8 @@ function openProjectsModal() {
     state.selectedClipId = null;
     state.currentTime = 0;
     history.clear();
-    syncHeaderFromProject();
-    syncViewportAspectRatio();
-    renderAll();
-    scheduleSave();
-    closeModal();
+    saveProject(state.project);
+    enterEditor();
   });
   topRow.querySelector('#proj-export-json').addEventListener('click', () => {
     const clean = { ...state.project, mediaLibrary: state.project.mediaLibrary.map(({ objectUrl, element, thumbnailUrl, filmstrip, ...rest }) => rest) };
@@ -2181,19 +2240,32 @@ function openProjectsModal() {
     URL.revokeObjectURL(a.href);
   });
 
-  const section=document.createElement('section');section.className='home-recent';section.innerHTML='<div class="home-section-head"><h2>Recent projects</h2><input id="home-search" placeholder="Search videos" aria-label="Search projects"></div>';
+  const brand = document.createElement('div');
+  brand.className = 'home-page-brand';
+  brand.innerHTML = '<img src="assets/images/favicon.svg" alt="" width="30" height="30"><span>Ramu Editor</span>';
+  const welcome = document.createElement('section');
+  welcome.className = 'home-welcome';
+  welcome.innerHTML = '<p class="home-eyebrow">YOUR CREATIVE WORKSPACE</p><h1>What will you create today?</h1><p>Pick up where you left off, or start a fresh video project.</p>';
+  const section=document.createElement('section');section.className='home-recent';section.innerHTML='<div class="home-section-head"><div><p class="home-eyebrow">YOUR WORK</p><h2>Recent projects</h2></div><input id="home-search" placeholder="Search projects" aria-label="Search projects"></div>';
   const list = document.createElement('div');list.className='home-project-grid';
   for (const item of listSavedProjects()) {
     const row = document.createElement('div');
     row.className = 'home-project-card';
-
-    row.innerHTML = `
-      <div class="home-preview"><span class="home-thumb">▣</span></div><div class="home-card-info"><strong>${item.title}</strong><div class="visual-tile-label">${item.aspectRatio} · ${item.clipCount} clips</div></div>
-      <div style="display:flex;gap:6px;">
-        <button type="button" class="ghost-btn open-proj">Open</button>
-        <button type="button" class="ghost-btn del-proj" style="color:#ff948d;">Delete</button>
-      </div>
-    `;
+    const preview = document.createElement('div');
+    preview.className = 'home-preview';
+    preview.innerHTML = '<span class="home-thumb">▶</span>';
+    const info = document.createElement('div');
+    info.className = 'home-card-info';
+    const title = document.createElement('strong');
+    title.textContent = item.title || 'Untitled video';
+    const metadata = document.createElement('span');
+    metadata.className = 'visual-tile-label';
+    metadata.textContent = `${item.aspectRatio} · ${item.clipCount} clips`;
+    info.append(title, metadata);
+    const actions = document.createElement('div');
+    actions.className = 'home-card-actions';
+    actions.innerHTML = '<button type="button" class="ghost-btn open-proj">Open project</button><button type="button" class="ghost-btn del-proj">Delete</button>';
+    row.append(preview, info, actions);
     row.querySelector('.open-proj').addEventListener('click', async () => {
       const loaded = loadProjectById(item.id);
       if (!loaded) return;
@@ -2203,10 +2275,8 @@ function openProjectsModal() {
       state.selectedClipId = null;
       state.currentTime = 0;
       history.clear();
-      syncHeaderFromProject();
-      syncViewportAspectRatio();
-      renderAll();
-      closeModal();
+      saveProject(state.project);
+      enterEditor();
     });
     row.querySelector('.del-proj').addEventListener('click', () => {
       deleteProjectById(item.id);
@@ -2214,10 +2284,18 @@ function openProjectsModal() {
     });
     list.appendChild(row);
   }
-  section.append(list);const welcome=document.createElement('h1');welcome.textContent='Good to see you again';const templates=document.createElement('section');templates.className='home-templates';templates.innerHTML='<h2>Get inspired with a template</h2><div class="home-template-grid"></div>';for(const [name,color] of [['YouTube','#3920a5'],['Instagram','#b91aa5'],['Intro & outro','#e57a34'],['Gaming','#541dde'],['Corporate','#294369'],['Slideshows','#7137cc'],['Celebrations','#a62a82'],['Birthday','#c3446c'],['Text overlays','#4836a0']]){const b=document.createElement('button');b.className='home-template';b.innerHTML='<span style="background:'+color+'">✦</span>'+name;b.onclick=()=>{topRow.querySelector('#proj-new').click()};templates.querySelector('.home-template-grid').append(b)}
-  const search=section.querySelector('#home-search');search.oninput=()=>list.querySelectorAll('.home-project-card').forEach(c=>c.hidden=!c.textContent.toLowerCase().includes(search.value.toLowerCase()));wrap.append(welcome,topRow,templates,section);
-  openModal('Ramu Editor — Home', wrap);
-  $('modal-card').classList.add('home-modal');
+  const empty = document.createElement('p');
+  empty.className = 'home-empty-state';
+  empty.textContent = 'Your saved projects will show up here.';
+  empty.hidden = list.childElementCount > 0;
+  section.append(empty, list);
+  const templates=document.createElement('section');templates.className='home-templates';templates.innerHTML='<h2>Start with a format</h2><div class="home-template-grid"></div>';for(const [name,color] of [['YouTube','#3920a5'],['Instagram','#b91aa5'],['Intro & outro','#e57a34'],['Gaming','#541dde'],['Corporate','#294369'],['Slideshows','#7137cc'],['Celebrations','#a62a82'],['Birthday','#c3446c'],['Text overlays','#4836a0']]){const b=document.createElement('button');b.className='home-template';b.innerHTML='<span style="background:'+color+'">✦</span>'+name;b.onclick=()=>{topRow.querySelector('#proj-new').click()};templates.querySelector('.home-template-grid').append(b)}
+  const search=section.querySelector('#home-search');search.oninput=()=>list.querySelectorAll('.home-project-card').forEach(c=>c.hidden=!c.textContent.toLowerCase().includes(search.value.toLowerCase()));
+  wrap.append(brand, welcome, topRow, templates, section);
+  page.replaceChildren(wrap);
+  $('modal-card').classList.remove('home-modal');
+  $('ramu-app').hidden = true;
+  page.hidden = false;
 }
 
 function openExportModal() {
@@ -2376,10 +2454,12 @@ function bindEvents() {
 
   dom.btnUndo.addEventListener('click', () => applySnapshot(history.undo(state.project)));
   dom.btnRedo.addEventListener('click', () => applySnapshot(history.redo(state.project)));
+  $('btn-center-selected').addEventListener('click', centerSelectedClip);
   $('btn-app-menu').addEventListener('click', openProjectsModal);
   $('btn-brand-home').addEventListener('click', openProjectsModal);
   $('btn-projects-home').addEventListener('click', openProjectsModal);
   $('btn-profile-projects').addEventListener('click', openProjectsModal);
+  $('btn-add-track').addEventListener('click', () => addTimelineTrack('video'));
   $('btn-shortcuts').addEventListener('click', openShortcutsModal);
   $('btn-diagnostics').addEventListener('click', openDiagnosticsModal);
   $('btn-export').addEventListener('click', openExportModal);
@@ -2645,12 +2725,22 @@ async function initApp() {
       scheduleSave();
     },
     onCommitHistory: commitHistory,
-    onDropAsset: (assetId, track, dropTime) => {
+    onDropAsset: (assetId, track, dropTime, insertBeforeTrackId) => {
       const asset = state.project.mediaLibrary.find((a) => a.id === assetId);
       if (!asset) return;
-      const validTrack = asset.type === 'audio' ? 'audio' : (track === 'overlay' || track === 'video' ? track : 'video');
-      addAssetToTimeline(asset, validTrack, dropTime);
+      let validTrack = asset.type === 'audio'
+        ? (track.startsWith('audio') ? track : 'audio')
+        : (track.startsWith('overlay') || track.startsWith('video') ? track : 'video');
+      const creatingTrack = Boolean(insertBeforeTrackId);
+      if (insertBeforeTrackId) {
+        commitHistory();
+        const kind = asset.type === 'audio' ? 'audio' : 'video';
+        validTrack = addTimelineTrack(kind, insertBeforeTrackId, { recordHistory: false, refresh: false });
+      }
+      addAssetToTimeline(asset, validTrack, dropTime, !creatingTrack);
     },
+    onCreateTrack: (kind, beforeTrackId) =>
+      addTimelineTrack(kind, beforeTrackId, { recordHistory: false, refresh: false }),
     onContextMenu: showContextMenu,
     onCutTransitionClick: () => {
       document.querySelector('.left-rail-btn[data-tab="transitions"]')?.click();
@@ -2660,11 +2750,9 @@ async function initApp() {
   });
 
   bindEvents();
-  $('ramu-app').hidden = false;
   syncHeaderFromProject();
   syncViewportAspectRatio();
   renderAll();
-  saveProject(state.project);
 
   const loader = $('app-loader');
   const animation = loader.querySelector('video');

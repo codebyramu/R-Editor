@@ -1,4 +1,4 @@
-import { CURVE_PRESETS, INTERPOLATION_MODES, EASING_DIRECTIONS } from './animations-engine.js';
+import { CURVE_PRESETS, CURVE_PRESET_LIST, INTERPOLATION_MODES, EASING_DIRECTIONS, evaluateEasing } from './animations-engine.js';
 import { motionProperties, cameraProps, valueAt, setKey } from './composition.js';
 
 function node(tag, cls, text) {
@@ -75,7 +75,102 @@ export function renderMotionWorkspace({
   const clock = node('output', 'motion-clock');
   toolbar.append(clock);
   container.append(toolbar);
-  const scroller = node('div', 'motion-grid-scroll'),
+  const propsList = state.camera ? cameraProps : Object.keys(motionProperties).filter((p) => !cameraProps.includes(p));
+  if (state.workspaceMode === 'curve') {
+    const activeProp = state.key?.prop || 'scale';
+    const keys = target?.keyframes?.[activeProp] || [];
+    const activeKey = keys.find((k) => k.time === state.key?.time) || keys[0] || null;
+    const bez = activeKey?.bezier || CURVE_PRESETS.Smooth;
+    const mode = activeKey?.interp || bez.mode || 'Cubic';
+    const dir = activeKey?.easeDir || bez.dir || 'Ease In-Out';
+
+    const curveWrap = node('div', 'curve-editor-grid');
+    const propSel = node('select', 'motion-select');
+    for (const p of propsList) propSel.add(new Option(motionProperties[p][0], p));
+    propSel.value = activeProp;
+    propSel.onchange = () => {
+      const k = target?.keyframes?.[propSel.value]?.[0];
+      state.key = { id: target.id, prop: propSel.value, time: k ? k.time : 0 };
+      select(target, state.camera);
+    };
+    const addKBtn = node('button', 'mini-pill-btn active', '+ Add ◆ at Playhead');
+    addKBtn.type = 'button';
+    addKBtn.onclick = () => {
+      history();
+      const t = Math.max(0, Math.min(target.duration, state.currentTime - originTime));
+      setKey(target, propSel.value, t, valueAt(target, propSel.value, t));
+      state.key = { id: target.id, prop: propSel.value, time: Math.round(t * 1000) / 1000 };
+      select(target, state.camera);
+      save();
+    };
+    toolbar.append(propSel, addKBtn);
+
+    const W = 280, H = 136, pad = 16;
+    const pts = [];
+    for (let i = 0; i <= 40; i += 1) {
+      const tt = i / 40;
+      const yy = evaluateEasing(tt, mode, dir, bez);
+      pts.push(`${(pad + tt * (W - pad * 2)).toFixed(1)},${(H - pad - yy * (H - pad * 2)).toFixed(1)}`);
+    }
+    const p1x = pad + (bez.p1x ?? 0.42) * (W - pad * 2);
+    const p1y = H - pad - (bez.p1y ?? 0) * (H - pad * 2);
+    const p2x = pad + (bez.p2x ?? 0.58) * (W - pad * 2);
+    const p2y = H - pad - (bez.p2y ?? 1) * (H - pad * 2);
+
+    const svgBox = node('div', 'curve-svg-box');
+    svgBox.innerHTML = `
+      <svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">
+        <rect x="${pad}" y="${pad}" width="${W - pad * 2}" height="${H - pad * 2}" fill="#0f101a" stroke="#2c2d42" rx="4" />
+        <line x1="${pad}" y1="${H - pad}" x2="${p1x}" y2="${p1y}" stroke="#62a4ff" stroke-dasharray="3 2" />
+        <line x1="${W - pad}" y1="${pad}" x2="${p2x}" y2="${p2y}" stroke="#e356ff" stroke-dasharray="3 2" />
+        <polyline fill="none" stroke="#974cff" stroke-width="2.5" points="${pts.join(' ')}" />
+        <circle class="curve-handle" data-handle="p1" cx="${p1x}" cy="${p1y}" r="6" fill="#62a4ff" />
+        <circle class="curve-handle" data-handle="p2" cx="${p2x}" cy="${p2y}" r="6" fill="#e356ff" />
+      </svg>
+    `;
+    const svg = svgBox.querySelector('svg');
+    svg.querySelectorAll('.curve-handle').forEach((dot) => {
+      dot.addEventListener('pointerdown', (ev) => {
+        if (!activeKey) return;
+        const h = dot.dataset.handle;
+        const rect = svg.getBoundingClientRect();
+        drag(ev, (mEv) => {
+          const nx = Math.max(0, Math.min(1, (mEv.clientX - rect.left - pad) / (W - pad * 2)));
+          const ny = Math.max(-0.4, Math.min(1.4, 1 - (mEv.clientY - rect.top - pad) / (H - pad * 2)));
+          activeKey.interp = 'Custom Bézier';
+          activeKey.bezier = { ...CURVE_PRESETS.Smooth, ...activeKey.bezier, [`${h}x`]: +nx.toFixed(2), [`${h}y`]: +ny.toFixed(2) };
+          dot.setAttribute('cx', pad + nx * (W - pad * 2));
+          dot.setAttribute('cy', H - pad - ny * (H - pad * 2));
+        }, () => { history(); save(); });
+      });
+    });
+
+    const presetCol = node('div', 'curve-controls-col');
+    const pRow = node('div', 'curve-row');
+    CURVE_PRESET_LIST.forEach((cp) => {
+      const pb = node('button', 'mini-pill-btn', cp.label);
+      pb.type = 'button';
+      pb.onclick = () => {
+        const k = activeKey || (() => {
+          setKey(target, activeProp, 0, valueAt(target, activeProp, 0));
+          return target.keyframes[activeProp][0];
+        })();
+        history();
+        k.interp = 'Custom Bézier';
+        k.easeDir = cp.dir;
+        k.bezier = { p1x: cp.p1x, p1y: cp.p1y, p2x: cp.p2x, p2y: cp.p2y };
+        state.key = { id: target.id, prop: activeProp, time: k.time };
+        save();
+      };
+      pRow.append(pb);
+    });
+    presetCol.append(node('span', 'motion-label', 'Quick Curve Presets (drag P1 blue / P2 magenta on graph):'), pRow);
+    curveWrap.append(svgBox, presetCol);
+    container.append(curveWrap);
+    return;
+  }
+
+  const scroller = node('div', 'motion-grid-scroll' + (state.workspaceMode === 'dopesheet' ? ' dopesheet-mode' : '')),
     grid = node('div', 'motion-grid');
   grid.style.setProperty('--time-width', width + 'px');
   grid.style.setProperty('--tick', px * (px < 28 ? 5 : 2) + 'px');
@@ -126,6 +221,7 @@ export function renderMotionWorkspace({
     const expanded = state.expanded.has(clip.id + camera);
     const { head, lane } = row('', selected ? 'current' : '');
     const label = camera ? 'Camera' : clip.label || clip.text?.content || 'Clip';
+    if (!camera && clip.children) head.classList.add('motion-compound-head');
     const toggle = button(head, expanded ? '▾' : '▸', () => {
       const id = clip.id + camera;
       if (expanded) state.expanded.delete(id);
@@ -133,6 +229,16 @@ export function renderMotionWorkspace({
       select(clip, camera);
     });
     toggle.title = 'Show or hide property lanes';
+    if (clip.children && clip !== root) {
+      const childKey = `children:${clip.id}`;
+      const childToggle = button(head, state.expanded.has(childKey) ? '▾' : '▸', () => {
+        if (state.expanded.has(childKey)) state.expanded.delete(childKey);
+        else state.expanded.add(childKey);
+        select(clip, false);
+      }, 'motion-nested-toggle');
+      childToggle.title = state.expanded.has(childKey) ? 'Hide nested clips' : 'Show nested clips';
+      childToggle.setAttribute('aria-expanded', String(state.expanded.has(childKey)));
+    }
     button(head, label, (e) => select(clip, camera, e.shiftKey), 'motion-name');
     if (clip.children && clip !== root) button(head, '↳', () => open(clip)).title = 'Open compound';
     if (clip !== root) {
@@ -187,6 +293,29 @@ export function renderMotionWorkspace({
         },
       );
     };
+    if (state.workspaceMode === 'dopesheet') {
+      // Dope sheet compact mode automatically expands keyframed/motion rows cleanly
+      for (const prop of props.filter((p) => (clip.keyframes?.[p] || []).length > 0)) {
+        const [name] = motionProperties[prop];
+        const { lane: l } = row(name, 'property-row compact');
+        const keys = clip.keyframes?.[prop] || [];
+        const origin = start - (clip.motionOffset || 0);
+        for (const key of keys) {
+          const at = origin + key.time;
+          if (at < start - 0.001 || at > start + clip.duration + 0.001) continue;
+          const dot = node('button', 'kf-diamond' + (state.key?.id === clip.id && state.key.prop === prop && state.key.time === key.time ? ' active' : ''));
+          dot.title = `${name} · ${key.time.toFixed(2)}s · ${key.value}`;
+          dot.style.left = at * px + 'px';
+          dot.onclick = () => {
+            select(clip, camera);
+            state.key = { id: clip.id, prop, time: key.time };
+            seek(originTime + origin + key.time);
+          };
+          l.append(dot);
+        }
+      }
+      continue;
+    }
     if (!expanded) continue;
     for (const prop of props) {
       const [name, , step] = motionProperties[prop];
