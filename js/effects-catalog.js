@@ -20,6 +20,7 @@ import {
 import { isFilterActiveAtTime } from './animations-engine.js';
 import { applyDuotone, processPixelEffect, runPixelPass } from './pixel-ops.js';
 import { applyClipMaskPath, drawPostEffectOverlay } from './overlay-ops.js';
+import { getEffectStack, getFilterStack } from './effect-stacks.js';
 
 export { EFFECTS, EFFECT_CATEGORIES, EFFECT_MAP, FILTERS, FILTER_CATEGORIES, FILTER_MAP, FILTER_SETS };
 
@@ -43,29 +44,31 @@ const PIXEL_EFFECT_IDS = new Set([
 export function buildClipCssFilter(clip, localTime) {
   const parts = [];
   const filterOn = isFilterActiveAtTime(clip, localTime);
-  const filterDef = filterOn ? FILTER_MAP[clip.filterPreset || 'none'] : null;
-  if (filterDef?.css) parts.push(filterDef.css);
+  const filterDefs = filterOn ? getFilterStack(clip).map((id) => FILTER_MAP[id]).filter(Boolean) : [];
+  for (const filterDef of filterDefs) if (filterDef.css) parts.push(filterDef.css);
 
-  const effId = filterOn ? (clip.effectPreset || 'none') : 'none';
+  const effectIds = filterOn ? getEffectStack(clip) : [];
   const intensity = (clip.effectIntensity ?? 50) / 50;
   const speed = (clip.effectSpeed ?? 50) / 50;
 
-  if (effId === 'blur' || effId === 'averageBlur' || effId === 'gaussianBlur') {
-    parts.push(`blur(${(effId === 'gaussianBlur' ? 9 : 7) * intensity}px)`);
-  }
-  else if (effId === 'glass') parts.push(`blur(${(4 * intensity).toFixed(1)}px) contrast(108%)`);
-  else if (effId === 'vhs') parts.push(`contrast(${115 + 15 * intensity}%) saturate(${125 + 20 * intensity}%)`);
-  else if (effId === 'vaporwave') parts.push('saturate(175%) hue-rotate(42deg) contrast(115%)');
-  else if (effId === 'filmic') parts.push('contrast(118%) saturate(88%) sepia(18%)');
-  else if (effId === 'sepia') parts.push(`sepia(${Math.min(100, Math.round(85 * intensity))}%)`);
-  else if (effId === 'disco') parts.push(`hue-rotate(${Math.round(localTime * 160 * speed)}deg) saturate(150%)`);
-  else if (effId === 'colorShift') parts.push(`hue-rotate(${Math.round(localTime * 90 * speed)}deg)`);
-  else if (effId === 'colorCycling') parts.push(`hue-rotate(${Math.round(localTime * 220 * speed)}deg) saturate(135%)`);
-  else if (effId === 'glow' || effId === 'outerGlow') parts.push(`brightness(${108 + 12 * intensity}%) saturate(124%)`);
-  else if (effId === 'diffusion') parts.push(`brightness(${106 + 8 * intensity}%) contrast(96%)`);
-  else if (effId === 'exposureFlicker' || effId === 'digitalFlicker') {
-    const fl = 75 + 45 * Math.abs(Math.sin(localTime * 16 * speed));
-    parts.push(`brightness(${Math.round(fl)}%)`);
+  for (const effId of effectIds) {
+    if (effId === 'blur' || effId === 'averageBlur' || effId === 'gaussianBlur') {
+      parts.push(`blur(${(effId === 'gaussianBlur' ? 9 : 7) * intensity}px)`);
+    }
+    else if (effId === 'glass') parts.push(`blur(${(4 * intensity).toFixed(1)}px) contrast(108%)`);
+    else if (effId === 'vhs') parts.push(`contrast(${115 + 15 * intensity}%) saturate(${125 + 20 * intensity}%)`);
+    else if (effId === 'vaporwave') parts.push('saturate(175%) hue-rotate(42deg) contrast(115%)');
+    else if (effId === 'filmic') parts.push('contrast(118%) saturate(88%) sepia(18%)');
+    else if (effId === 'sepia') parts.push(`sepia(${Math.min(100, Math.round(85 * intensity))}%)`);
+    else if (effId === 'disco') parts.push(`hue-rotate(${Math.round(localTime * 160 * speed)}deg) saturate(150%)`);
+    else if (effId === 'colorShift') parts.push(`hue-rotate(${Math.round(localTime * 90 * speed)}deg)`);
+    else if (effId === 'colorCycling') parts.push(`hue-rotate(${Math.round(localTime * 220 * speed)}deg) saturate(135%)`);
+    else if (effId === 'glow' || effId === 'outerGlow') parts.push(`brightness(${108 + 12 * intensity}%) saturate(124%)`);
+    else if (effId === 'diffusion') parts.push(`brightness(${106 + 8 * intensity}%) contrast(96%)`);
+    else if (effId === 'exposureFlicker' || effId === 'digitalFlicker') {
+      const fl = 75 + 45 * Math.abs(Math.sin(localTime * 16 * speed));
+      parts.push(`brightness(${Math.round(fl)}%)`);
+    }
   }
 
   const exposure = clip.exposure ?? 100;
@@ -86,169 +89,9 @@ export function buildClipCssFilter(clip, localTime) {
   return parts.length ? parts.join(' ') : 'none';
 }
 
-export function drawStyledVisual({
-  ctx,
-  sourceEl,
-  clip,
-  localTime,
-  drawW,
-  drawH,
-  stageW,
-  stageH,
-  trailFrames = null,
-}) {
-  const filterOn = isFilterActiveAtTime(clip, localTime);
-  const effId = filterOn ? (clip.effectPreset || 'none') : 'none';
-  const filterDef = filterOn ? FILTER_MAP[clip.filterPreset || 'none'] : null;
-  const intensity = (clip.effectIntensity ?? 50) / 50;
-  const speed = (clip.effectSpeed ?? 50) / 50;
-
-  // Background replacement solid backdrop behind keyed subject
-  if (effId === 'backgroundReplacement') {
-    ctx.save();
-    ctx.fillStyle = clip.backdropColor || '#1e1965';
-    ctx.fillRect(-stageW / 2, -stageH / 2, stageW, stageH);
-    ctx.restore();
-  }
-
-  // Shadows rendered behind layer
-  if (effId === 'shadow' || effId === 'dropShadow') {
-    ctx.shadowColor = 'rgba(0,0,0,0.82)';
-    ctx.shadowBlur = effId === 'dropShadow' ? 28 : 14;
-    ctx.shadowOffsetX = effId === 'dropShadow' ? 14 : 7;
-    ctx.shadowOffsetY = effId === 'dropShadow' ? 16 : 8;
-  }
-
-  // Pixel-level effect pass
-  let drawable = sourceEl;
-  if (PIXEL_EFFECT_IDS.has(effId)) {
-    drawable = processPixelEffect(drawable, drawW, drawH, clip, localTime);
-  }
-
-  // Filter duotone pixel pass
-  if (filterDef?.duotone) {
-    const mix = (filterDef.mix ?? 0.85) * ((clip.filterIntensity ?? 100) / 100);
-    drawable = runPixelPass(drawable, drawW, drawH, (d) =>
-      applyDuotone(d, filterDef.duotone[0], filterDef.duotone[1], mix),
-    );
-  }
-
-  // Advanced Color Grading & Custom .cube 3D LUT pass
-  if (hasAdvancedGrading(clip) || clip.customLut) {
-    drawable = runPixelPass(drawable, drawW, drawH, (d) => {
-      if (hasAdvancedGrading(clip)) applyAdvancedColorPixels(d, clip);
-      if (clip.customLut) applyLutToPixels(d, clip.customLut);
-    });
-  }
-
-  // Blur fill / Pillar echo blur background pass
-  if (effId === 'blurFill' || effId === 'pillarEchoBlur') {
-    ctx.save();
-    ctx.filter = `blur(${Math.round((effId === 'pillarEchoBlur' ? 24 : 18) * intensity)}px) brightness(0.72)`;
-    const coverScale = Math.max(stageW / drawW, stageH / drawH) * 1.1;
-    ctx.drawImage(drawable, (-drawW * coverScale) / 2, (-drawH * coverScale) / 2, drawW * coverScale, drawH * coverScale);
-    ctx.restore();
-  }
-
-  // Temporal echo / motion trail / ghosting frames behind current frame
-  if (trailFrames?.length && (effId === 'motionTrail' || effId === 'ghosting' || effId === 'echo' || effId === 'timeEcho')) {
-    ctx.save();
-    trailFrames.forEach((tf, idx) => {
-      ctx.globalAlpha = ((idx + 1) / (trailFrames.length + 1)) * 0.42 * Math.min(1.4, intensity);
-      const off = (trailFrames.length - idx) * (effId === 'echo' ? 8 : 3);
-      ctx.drawImage(tf, -drawW / 2 - off, -drawH / 2, drawW, drawH);
-    });
-    ctx.restore();
-  }
-
-  ctx.save();
-
-  // Flips, elastic scale, stabilization & mirror
-  if (effId === 'flipHorizontal') ctx.scale(-1, 1);
-  else if (effId === 'flipVertical') ctx.scale(1, -1);
-  else if (effId === 'elasticScale') {
-    ctx.scale(1 + 0.14 * Math.sin(localTime * 5 * speed), 1 - 0.12 * Math.sin(localTime * 5 * speed));
-  } else if (effId === 'reframe') {
-    ctx.scale(1.18, 1.18);
-  } else if (effId === 'videoStabilization' || effId === 'stabilization360') {
-    ctx.scale(1.06, 1.06);
-    ctx.translate(Math.sin(localTime * 2.2) * 3, Math.cos(localTime * 1.9) * 2);
-  } else if (effId === 'nervousEffect') {
-    ctx.translate((Math.sin(localTime * 47 * speed)) * 4 * intensity, (Math.cos(localTime * 53 * speed)) * 4 * intensity);
-  } else if (effId === 'noSync') {
-    ctx.translate(0, ((localTime * 90 * speed) % (drawH * 0.25)) - drawH * 0.12);
-  } else if (effId === 'mirror') {
-    ctx.drawImage(drawable, 0, 0, (drawable.width || drawable.videoWidth || drawable.naturalWidth || drawW) / 2, drawable.height || drawable.videoHeight || drawable.naturalHeight || drawH, -drawW / 2, -drawH / 2, drawW / 2, drawH);
-    ctx.save();
-    ctx.scale(-1, 1);
-    ctx.drawImage(drawable, 0, 0, (drawable.width || drawable.videoWidth || drawable.naturalWidth || drawW) / 2, drawable.height || drawable.videoHeight || drawable.naturalHeight || drawH, -drawW / 2, -drawH / 2, drawW / 2, drawH);
-    ctx.restore();
-    ctx.restore();
-    return;
-  }
-
-  // Mask clipping shapes
-  applyClipMaskPath(ctx, effId, drawW, drawH, localTime, speed);
-
-  // Kaleidoscope
-  if (effId === 'kaleidoscope') {
-    const slices = 8;
-    const rad = (Math.PI * 2) / slices;
-    const spin = localTime * 0.6 * speed;
-    const radius = Math.max(drawW, drawH) * 0.75;
-    for (let i = 0; i < slices; i += 1) {
-      ctx.save();
-      ctx.rotate(i * rad + spin);
-      if (i % 2 === 1) ctx.scale(1, -1);
-      ctx.beginPath(); ctx.moveTo(0, 0); ctx.arc(0, 0, radius, -rad / 2, rad / 2); ctx.closePath(); ctx.clip();
-      ctx.drawImage(drawable, -drawW / 2, -drawH / 2, drawW, drawH);
-      ctx.restore();
-    }
-    ctx.restore();
-    return;
-  }
-
-  // Vertical / Radial tiled grids
-  if (effId === 'vertical' || effId === 'radial') {
-    const cols = 5;
-    const rows = 4;
-    const cw = drawW / cols;
-    const ch = drawH / rows;
-    for (let r = 0; r < rows; r += 1) {
-      for (let c = 0; c < cols; c += 1) {
-        const dx = -drawW / 2 + c * cw + (effId === 'radial' && r % 2 === 1 ? cw * 0.35 : 0);
-        const dy = -drawH / 2 + r * ch;
-        ctx.drawImage(drawable, dx, dy, cw - 3, ch - 3);
-      }
-    }
-    ctx.restore();
-    return;
-  }
-
-  // Glitch / Screen tearing / Signal interference / Bad TV / Digital distortion slice render
-  if (['glitch', 'screenTearing', 'signalInterference', 'badTv', 'digitalDistortion'].includes(effId)) {
-    const strips = effId === 'screenTearing' ? 6 : 10;
-    const sh = drawH / strips;
-    const sw = drawable.width || drawable.videoWidth || drawable.naturalWidth || drawW;
-    const sTotH = drawable.height || drawable.videoHeight || drawable.naturalHeight || drawH;
-    for (let i = 0; i < strips; i += 1) {
-      const thresh = effId === 'badTv' ? 0.1 : 0.35;
-      const jitter = Math.sin(localTime * 35 + i * 2.1) > thresh ? Math.sin(localTime * 70 + i) * 20 * intensity : 0;
-      ctx.drawImage(drawable, 0, (i / strips) * sTotH, sw, sTotH / strips, -drawW / 2 + jitter, -drawH / 2 + i * sh, drawW, sh + 1);
-    }
-    drawPostEffectOverlay(ctx, drawable, clip, localTime, drawW, drawH);
-    ctx.restore();
-    return;
-  }
-
-  // Standard draw
-  ctx.drawImage(drawable, -drawW / 2, -drawH / 2, drawW, drawH);
-
-  // Post overlays (lighting, particles, vignette, depth of field, scanlines)
-  drawPostEffectOverlay(ctx, drawable, clip, localTime, drawW, drawH);
-
-  // Filter color overlay tint (supports gradient & custom overlay filter presets)
-  if (filterDef?.tint || filterDef?.gradient || filterDef?.customTint) {
+function drawFilterOverlays(ctx, filterDefs, clip, drawW, drawH) {
+  for (const filterDef of filterDefs) {
+    if (!filterDef.tint && !filterDef.gradient && !filterDef.customTint) continue;
     ctx.save();
     if (filterDef.gradient) {
       const g = ctx.createLinearGradient(-drawW / 2, -drawH / 2, drawW / 2, drawH / 2);
@@ -264,6 +107,189 @@ export function drawStyledVisual({
     ctx.fillRect(-drawW / 2, -drawH / 2, drawW, drawH);
     ctx.restore();
   }
+}
+
+export function drawStyledVisual({
+  ctx,
+  sourceEl,
+  clip,
+  localTime,
+  drawW,
+  drawH,
+  stageW,
+  stageH,
+  trailFrames = null,
+}) {
+  const filterOn = isFilterActiveAtTime(clip, localTime);
+  const effectIds = filterOn ? getEffectStack(clip) : [];
+  const tiledEffectId = effectIds.find((id) => id === 'vertical' || id === 'radial');
+  const glitchEffectId = effectIds.find((id) => ['glitch', 'screenTearing', 'signalInterference', 'badTv', 'digitalDistortion'].includes(id));
+  const filterDefs = filterOn ? getFilterStack(clip).map((id) => FILTER_MAP[id]).filter(Boolean) : [];
+  const intensity = (clip.effectIntensity ?? 50) / 50;
+  const speed = (clip.effectSpeed ?? 50) / 50;
+
+  // Background replacement solid backdrop behind keyed subject
+  if (effectIds.includes('backgroundReplacement')) {
+    ctx.save();
+    ctx.fillStyle = clip.backdropColor || '#1e1965';
+    ctx.fillRect(-stageW / 2, -stageH / 2, stageW, stageH);
+    ctx.restore();
+  }
+
+  // Shadows rendered behind layer
+  if (effectIds.includes('shadow') || effectIds.includes('dropShadow')) {
+    ctx.shadowColor = 'rgba(0,0,0,0.82)';
+    ctx.shadowBlur = effectIds.includes('dropShadow') ? 28 : 14;
+    ctx.shadowOffsetX = effectIds.includes('dropShadow') ? 14 : 7;
+    ctx.shadowOffsetY = effectIds.includes('dropShadow') ? 16 : 8;
+  }
+
+  // Pixel-level effect pass
+  let drawable = sourceEl;
+  for (const effectId of effectIds) {
+    if (PIXEL_EFFECT_IDS.has(effectId))
+      drawable = processPixelEffect(drawable, drawW, drawH, { ...clip, effectPreset: effectId }, localTime);
+  }
+
+  // Filter duotone pixel pass
+  for (const filterDef of filterDefs) if (filterDef.duotone) {
+    const mix = (filterDef.mix ?? 0.85) * ((clip.filterIntensity ?? 100) / 100);
+    drawable = runPixelPass(drawable, drawW, drawH, (d) =>
+      applyDuotone(d, filterDef.duotone[0], filterDef.duotone[1], mix),
+    );
+  }
+
+  // Advanced Color Grading & Custom .cube 3D LUT pass
+  if (hasAdvancedGrading(clip) || clip.customLut) {
+    drawable = runPixelPass(drawable, drawW, drawH, (d) => {
+      if (hasAdvancedGrading(clip)) applyAdvancedColorPixels(d, clip);
+      if (clip.customLut) applyLutToPixels(d, clip.customLut);
+    });
+  }
+
+  // Blur fill / Pillar echo blur background pass
+  if (effectIds.includes('blurFill') || effectIds.includes('pillarEchoBlur')) {
+    const blurFillId = effectIds.includes('pillarEchoBlur') ? 'pillarEchoBlur' : 'blurFill';
+    ctx.save();
+    ctx.filter = `blur(${Math.round((blurFillId === 'pillarEchoBlur' ? 24 : 18) * intensity)}px) brightness(0.72)`;
+    const coverScale = Math.max(stageW / drawW, stageH / drawH) * 1.1;
+    ctx.drawImage(drawable, (-drawW * coverScale) / 2, (-drawH * coverScale) / 2, drawW * coverScale, drawH * coverScale);
+    ctx.restore();
+  }
+
+  // Temporal echo / motion trail / ghosting frames behind current frame
+  if (trailFrames?.length && effectIds.some((id) => ['motionTrail', 'ghosting', 'echo', 'timeEcho'].includes(id))) {
+    ctx.save();
+    trailFrames.forEach((tf, idx) => {
+      ctx.globalAlpha = ((idx + 1) / (trailFrames.length + 1)) * 0.42 * Math.min(1.4, intensity);
+      const off = (trailFrames.length - idx) * (effectIds.includes('echo') ? 8 : 3);
+      ctx.drawImage(tf, -drawW / 2 - off, -drawH / 2, drawW, drawH);
+    });
+    ctx.restore();
+  }
+
+  ctx.save();
+
+  // Flips, elastic scale, stabilization & mirror
+  for (const effectId of effectIds) {
+    if (effectId === 'flipHorizontal') ctx.scale(-1, 1);
+    else if (effectId === 'flipVertical') ctx.scale(1, -1);
+    else if (effectId === 'elasticScale') {
+      ctx.scale(1 + 0.14 * Math.sin(localTime * 5 * speed), 1 - 0.12 * Math.sin(localTime * 5 * speed));
+    } else if (effectId === 'reframe') {
+      ctx.scale(1.18, 1.18);
+    } else if (effectId === 'videoStabilization' || effectId === 'stabilization360') {
+      ctx.scale(1.06, 1.06);
+      ctx.translate(Math.sin(localTime * 2.2) * 3, Math.cos(localTime * 1.9) * 2);
+    } else if (effectId === 'nervousEffect') {
+      ctx.translate((Math.sin(localTime * 47 * speed)) * 4 * intensity, (Math.cos(localTime * 53 * speed)) * 4 * intensity);
+    } else if (effectId === 'noSync') {
+      ctx.translate(0, ((localTime * 90 * speed) % (drawH * 0.25)) - drawH * 0.12);
+    } else if (effectId === 'mirror') {
+      ctx.drawImage(drawable, 0, 0, (drawable.width || drawable.videoWidth || drawable.naturalWidth || drawW) / 2, drawable.height || drawable.videoHeight || drawable.naturalHeight || drawH, -drawW / 2, -drawH / 2, drawW / 2, drawH);
+      ctx.save();
+      ctx.scale(-1, 1);
+      ctx.drawImage(drawable, 0, 0, (drawable.width || drawable.videoWidth || drawable.naturalWidth || drawW) / 2, drawable.height || drawable.videoHeight || drawable.naturalHeight || drawH, -drawW / 2, -drawH / 2, drawW / 2, drawH);
+      ctx.restore();
+      for (const id of effectIds.filter((id) => id !== 'mirror'))
+        drawPostEffectOverlay(ctx, drawable, { ...clip, effectPreset: id }, localTime, drawW, drawH);
+      drawFilterOverlays(ctx, filterDefs, clip, drawW, drawH);
+      ctx.restore();
+      return;
+    }
+  }
+
+  // Mask clipping shapes
+  for (const effectId of effectIds) applyClipMaskPath(ctx, effectId, drawW, drawH, localTime, speed);
+
+  // Kaleidoscope
+  if (effectIds.includes('kaleidoscope')) {
+    const slices = 8;
+    const rad = (Math.PI * 2) / slices;
+    const spin = localTime * 0.6 * speed;
+    const radius = Math.max(drawW, drawH) * 0.75;
+    for (let i = 0; i < slices; i += 1) {
+      ctx.save();
+      ctx.rotate(i * rad + spin);
+      if (i % 2 === 1) ctx.scale(1, -1);
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.arc(0, 0, radius, -rad / 2, rad / 2); ctx.closePath(); ctx.clip();
+      ctx.drawImage(drawable, -drawW / 2, -drawH / 2, drawW, drawH);
+      ctx.restore();
+    }
+    for (const effectId of effectIds)
+      drawPostEffectOverlay(ctx, drawable, { ...clip, effectPreset: effectId }, localTime, drawW, drawH);
+    drawFilterOverlays(ctx, filterDefs, clip, drawW, drawH);
+    ctx.restore();
+    return;
+  }
+
+  // Vertical / Radial tiled grids
+  if (tiledEffectId) {
+    const cols = 5;
+    const rows = 4;
+    const cw = drawW / cols;
+    const ch = drawH / rows;
+    for (let r = 0; r < rows; r += 1) {
+      for (let c = 0; c < cols; c += 1) {
+        const dx = -drawW / 2 + c * cw + (tiledEffectId === 'radial' && r % 2 === 1 ? cw * 0.35 : 0);
+        const dy = -drawH / 2 + r * ch;
+        ctx.drawImage(drawable, dx, dy, cw - 3, ch - 3);
+      }
+    }
+    for (const effectId of effectIds)
+      drawPostEffectOverlay(ctx, drawable, { ...clip, effectPreset: effectId }, localTime, drawW, drawH);
+    drawFilterOverlays(ctx, filterDefs, clip, drawW, drawH);
+    ctx.restore();
+    return;
+  }
+
+  // Glitch / Screen tearing / Signal interference / Bad TV / Digital distortion slice render
+  if (glitchEffectId) {
+    const strips = glitchEffectId === 'screenTearing' ? 6 : 10;
+    const sh = drawH / strips;
+    const sw = drawable.width || drawable.videoWidth || drawable.naturalWidth || drawW;
+    const sTotH = drawable.height || drawable.videoHeight || drawable.naturalHeight || drawH;
+    for (let i = 0; i < strips; i += 1) {
+      const thresh = glitchEffectId === 'badTv' ? 0.1 : 0.35;
+      const jitter = Math.sin(localTime * 35 + i * 2.1) > thresh ? Math.sin(localTime * 70 + i) * 20 * intensity : 0;
+      ctx.drawImage(drawable, 0, (i / strips) * sTotH, sw, sTotH / strips, -drawW / 2 + jitter, -drawH / 2 + i * sh, drawW, sh + 1);
+    }
+    for (const effectId of effectIds)
+      drawPostEffectOverlay(ctx, drawable, { ...clip, effectPreset: effectId }, localTime, drawW, drawH);
+    drawFilterOverlays(ctx, filterDefs, clip, drawW, drawH);
+    ctx.restore();
+    return;
+  }
+
+  // Standard draw
+  ctx.drawImage(drawable, -drawW / 2, -drawH / 2, drawW, drawH);
+
+  // Post overlays (lighting, particles, vignette, depth of field, scanlines)
+  for (const effectId of effectIds)
+    drawPostEffectOverlay(ctx, drawable, { ...clip, effectPreset: effectId }, localTime, drawW, drawH);
+
+  // Filter color overlay tint (supports gradient & custom overlay filter presets)
+  drawFilterOverlays(ctx, filterDefs, clip, drawW, drawH);
 
   ctx.restore();
 }

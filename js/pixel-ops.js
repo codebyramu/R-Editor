@@ -3,19 +3,20 @@
  * color/stylization transforms, glitch slicing, and chroma/luma keying.
  */
 
-let workCanvas = null;
-let workCtx = null;
+const workBuffers = [];
 
-function getWorkBuffer(w, h) {
-  if (!workCanvas) {
-    workCanvas = document.createElement('canvas');
-    workCtx = workCanvas.getContext('2d', { willReadFrequently: true });
+function getWorkBuffer(w, h, sourceEl) {
+  let buffer = workBuffers.find((item) => item.canvas !== sourceEl);
+  if (!buffer) {
+    const canvas = document.createElement('canvas');
+    buffer = { canvas, ctx: canvas.getContext('2d', { willReadFrequently: true }) };
+    workBuffers.push(buffer);
   }
-  if (workCanvas.width !== w || workCanvas.height !== h) {
-    workCanvas.width = w;
-    workCanvas.height = h;
+  if (buffer.canvas.width !== w || buffer.canvas.height !== h) {
+    buffer.canvas.width = w;
+    buffer.canvas.height = h;
   }
-  return { canvas: workCanvas, ctx: workCtx };
+  return buffer;
 }
 
 export function hexToRgb(hex = '#00b140') {
@@ -38,7 +39,7 @@ export function runPixelPass(sourceEl, w, h, passFn, maxDim = 480) {
   const scale = Math.min(1, maxDim / Math.max(1, w, h));
   const bw = Math.max(24, Math.round(w * scale));
   const bh = Math.max(24, Math.round(h * scale));
-  const { canvas, ctx } = getWorkBuffer(bw, bh);
+  const { canvas, ctx } = getWorkBuffer(bw, bh, sourceEl);
   ctx.clearRect(0, 0, bw, bh);
   ctx.drawImage(sourceEl, 0, 0, bw, bh);
   const imgData = ctx.getImageData(0, 0, bw, bh);
@@ -454,6 +455,7 @@ export function processPixelEffect(sourceEl, w, h, clip, localTime) {
       if (effId === 'blueScreen' || clip.chromaColor === 'blue') [tr, tg, tb] = [0, 71, 187];
       else if (clip.chromaColor === 'red') [tr, tg, tb] = [210, 35, 45];
       if (effId === 'customColorKey' || effId === 'colorRangeRemoval') [tr, tg, tb] = hexToRgb(clip.customColor || '#00b140');
+      else if (clip.chromaKeyColor) [tr, tg, tb] = hexToRgb(clip.chromaKeyColor);
       const cutoff = 50 + (clip.chromaThreshold ?? 35) * 1.9;
       for (let i = 0; i < data.length; i += 4) {
         const d = rgbDist(data[i], data[i + 1], data[i + 2], tr, tg, tb);

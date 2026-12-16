@@ -191,6 +191,12 @@
             <button type="button" class="icon-btn stage-fullscreen-btn" id="btn-fullscreen-stage" title="Fullscreen preview">
               <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 6.5V3h3.5M11.5 3H15v3.5M15 11.5V15h-3.5M6.5 15H3v-3.5"/></svg>
             </button>
+            <div class="stage-fullscreen-controls" id="stage-fullscreen-controls" hidden>
+              <button type="button" class="mini-pill-btn" id="fullscreen-play-toggle" aria-label="Play preview">Play</button>
+              <output id="fullscreen-timecode">0:00 / 0:00</output>
+              <input type="range" id="fullscreen-scrubber" min="0" max="1" step="0.01" value="0" aria-label="Seek preview">
+              <button type="button" class="mini-pill-btn" id="fullscreen-exit">Exit fullscreen</button>
+            </div>
           </div>
         </main>
 

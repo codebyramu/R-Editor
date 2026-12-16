@@ -33,6 +33,7 @@ import {
 } from './elements-library.js';
 
 import { valueAt, motionTime } from './composition.js';
+import { getEffectStack } from './effect-stacks.js';
 
 export { EFFECTS, EFFECT_CATEGORIES, FILTERS };
 
@@ -48,16 +49,97 @@ function applyCrop(ctx, crop, width, height) {
   ctx.clip();
 }
 
+function drawTexturedTriangle(ctx, source, sourcePoints, targetPoints, width, height) {
+  const [s0, s1, s2] = sourcePoints;
+  const [t0, t1, t2] = targetPoints;
+  const denominator = s0.x * (s1.y - s2.y) + s1.x * (s2.y - s0.y) + s2.x * (s0.y - s1.y);
+  if (Math.abs(denominator) < 0.0001) return;
+
+  const a = (t0.x * (s1.y - s2.y) + t1.x * (s2.y - s0.y) + t2.x * (s0.y - s1.y)) / denominator;
+  const c = (t0.x * (s2.x - s1.x) + t1.x * (s0.x - s2.x) + t2.x * (s1.x - s0.x)) / denominator;
+  const e = (t0.x * (s1.x * s2.y - s2.x * s1.y) + t1.x * (s2.x * s0.y - s0.x * s2.y) + t2.x * (s0.x * s1.y - s1.x * s0.y)) / denominator;
+  const b = (t0.y * (s1.y - s2.y) + t1.y * (s2.y - s0.y) + t2.y * (s0.y - s1.y)) / denominator;
+  const d = (t0.y * (s2.x - s1.x) + t1.y * (s0.x - s2.x) + t2.y * (s1.x - s0.x)) / denominator;
+  const f = (t0.y * (s1.x * s2.y - s2.x * s1.y) + t1.y * (s2.x * s0.y - s0.x * s2.y) + t2.y * (s0.x * s1.y - s1.x * s0.y)) / denominator;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(t0.x, t0.y);
+  ctx.lineTo(t1.x, t1.y);
+  ctx.lineTo(t2.x, t2.y);
+  ctx.closePath();
+  ctx.clip();
+  ctx.transform(a, b, c, d, e, f);
+  ctx.drawImage(source, 0, 0, width, height);
+  ctx.restore();
+}
+
+function drawCameraPOV(ctx, source, clip, localTime, width, height, layerDepth = 0, clear = true) {
+  const zoom = Math.max(0.01, valueAt(clip, 'zoom', localTime));
+  const x = width * valueAt(clip, 'cameraX', localTime) / 100;
+  const y = height * valueAt(clip, 'cameraY', localTime) / 100;
+  const z = valueAt(clip, 'cameraZ', localTime);
+  const pitch = valueAt(clip, 'cameraPitch', localTime) * Math.PI / 180;
+  const yaw = valueAt(clip, 'cameraYaw', localTime) * Math.PI / 180;
+  const roll = valueAt(clip, 'roll', localTime) * Math.PI / 180;
+  const focalLength = width * 1.5;
+  const cameraDistance = Math.max(width * 0.35, focalLength - (z + layerDepth) * width * 0.006);
+  if (clear) ctx.clearRect(0, 0, width, height);
+
+  if (Math.abs(pitch) < 0.0001 && Math.abs(yaw) < 0.0001) {
+    ctx.save();
+    ctx.translate(width / 2 + x, height / 2 + y);
+    ctx.rotate(roll);
+    ctx.scale(zoom * focalLength / cameraDistance, zoom * focalLength / cameraDistance);
+    ctx.translate(-width / 2, -height / 2);
+    ctx.drawImage(source, 0, 0, width, height);
+    ctx.restore();
+    return;
+  }
+
+  const cosPitch = Math.cos(pitch), sinPitch = Math.sin(pitch);
+  const cosYaw = Math.cos(yaw), sinYaw = Math.sin(yaw);
+  const cosRoll = Math.cos(roll), sinRoll = Math.sin(roll);
+  const project = (px, py) => {
+    const worldX = px - width / 2;
+    const worldY = py - height / 2;
+    const yawX = worldX * cosYaw;
+    const yawZ = -worldX * sinYaw;
+    const pitchY = worldY * cosPitch - yawZ * sinPitch;
+    const pitchZ = worldY * sinPitch + yawZ * cosPitch;
+    const rotatedX = yawX * cosRoll - pitchY * sinRoll;
+    const rotatedY = yawX * sinRoll + pitchY * cosRoll;
+    const perspective = focalLength / Math.max(width * 0.15, cameraDistance + pitchZ);
+    return {
+      x: width / 2 + x + rotatedX * perspective * zoom,
+      y: height / 2 + y + rotatedY * perspective * zoom,
+    };
+  };
+  const columns = 10, rows = 6;
+  for (let row = 0; row < rows; row += 1) {
+    for (let column = 0; column < columns; column += 1) {
+      const x0 = column * width / columns, x1 = (column + 1) * width / columns;
+      const y0 = row * height / rows, y1 = (row + 1) * height / rows;
+      const p00 = { x: x0, y: y0 }, p10 = { x: x1, y: y0 };
+      const p01 = { x: x0, y: y1 }, p11 = { x: x1, y: y1 };
+      drawTexturedTriangle(ctx, source, [p00, p10, p11], [project(x0, y0), project(x1, y0), project(x1, y1)], width, height);
+      drawTexturedTriangle(ctx, source, [p00, p11, p01], [project(x0, y0), project(x1, y1), project(x0, y1)], width, height);
+    }
+  }
+}
+
 function computeClipEnvelope(clip, time) {
   let localTime = time - clip.start;
-  const effId = clip.effectPreset || 'none';
+  const effectIds = getEffectStack(clip);
   const speed = (clip.effectSpeed ?? 50) / 50;
   const intensity = (clip.effectIntensity ?? 50) / 50;
 
-  if (effId === 'frameFreeze') localTime = 0;
-  else if (effId === 'frameSkipping' || effId === 'choppyEffect') {
-    const step = 1 / Math.max(2, Math.round((effId === 'choppyEffect' ? 4 : 6) * speed));
-    localTime = Math.floor(localTime / step) * step;
+  for (const effId of effectIds) {
+    if (effId === 'frameFreeze') localTime = 0;
+    else if (effId === 'frameSkipping' || effId === 'choppyEffect') {
+      const step = 1 / Math.max(2, Math.round((effId === 'choppyEffect' ? 4 : 6) * speed));
+      localTime = Math.floor(localTime / step) * step;
+    }
   }
 
   let alpha = evaluateKeyframes(clip.keyframes?.opacity, localTime, clip.opacity ?? 1);
@@ -74,86 +156,101 @@ function computeClipEnvelope(clip, time) {
   let extraBlur = 0;
 
   // Effect motion/camera transforms
-  if (effId === 'rotate') rotBoost += clip.effectAngle ?? 12;
-  else if (effId === 'pulse') {
-    const s = 1 + 0.08 * Math.sin(localTime * 6 * speed);
-    scaleX *= s; scaleY *= s;
-  } else if (effId === 'flash') {
-    alpha *= 0.62 + 0.38 * Math.abs(Math.sin(localTime * 10 * speed));
-  } else if (effId === 'strobe') {
-    alpha *= Math.sin(localTime * 28 * speed) > 0 ? 1 : 0.15;
-  } else if (effId === 'spin') {
-    rotBoost += localTime * 45 * speed;
-  } else if (effId === 'slowZoom' || effId === 'cameraZoom' || effId === 'cameraDolly') {
-    const s = 1 + Math.min(0.38, localTime * 0.055 * speed);
-    scaleX *= s; scaleY *= s;
-  } else if (effId === 'slowZoomRandom' || effId === 'parallax') {
-    const s = 1 + Math.min(0.32, localTime * 0.045 * speed);
-    scaleX *= s; scaleY *= s;
-    offsetX += Math.sin(localTime * 0.7 * speed) * 0.035;
-    offsetY += Math.cos(localTime * 0.6 * speed) * 0.035;
-  } else if (effId === 'crashZoom') {
-    const dur = Math.max(0.15, 0.45 / speed);
-    const s = localTime < dur ? 1.55 - 0.55 * (localTime / dur) : 1;
-    scaleX *= s; scaleY *= s;
-  } else if (effId === 'cameraShake' || effId === 'camera25dShake' || effId === 'frameJitter') {
-    const amp = (effId === 'frameJitter' ? 0.008 : 0.018) * intensity;
-    offsetX += Math.sin(localTime * 34) * amp;
-    offsetY += Math.cos(localTime * 41) * amp;
-    rotBoost += Math.sin(localTime * 27) * 1.4 * intensity;
-  } else if (effId === 'earthquakeShake') {
-    offsetX += Math.sin(localTime * 58) * 0.045 * intensity;
-    offsetY += Math.cos(localTime * 63) * 0.04 * intensity;
-    rotBoost += Math.sin(localTime * 47) * 3.2 * intensity;
-  } else if (effId === 'horizontalShake') {
-    offsetX += Math.sin(localTime * 48) * 0.04 * intensity;
-  } else if (effId === 'verticalShake') {
-    offsetY += Math.sin(localTime * 48) * 0.04 * intensity;
-  } else if (effId === 'bounce') {
-    offsetY -= Math.abs(Math.sin(localTime * 4.5 * speed)) * 0.08;
-  } else if (effId === 'swing') {
-    rotBoost += Math.sin(localTime * 3.5 * speed) * 10;
-  } else if (effId === 'wiggle') {
-    offsetX += Math.sin(localTime * 11 * speed) * 0.018;
-    offsetY += Math.cos(localTime * 13 * speed) * 0.018;
-    rotBoost += Math.sin(localTime * 9 * speed) * 3.5;
-  } else if (effId === 'floating') {
-    offsetY += Math.sin(localTime * 2.2 * speed) * 0.04;
-  } else if (effId === 'breathing') {
-    offsetY += Math.sin(localTime * 1.8 * speed) * 0.02;
-    const s = 1 + 0.03 * Math.sin(localTime * 1.8 * speed);
-    scaleX *= s; scaleY *= s;
-  } else if (effId === 'stretch') {
-    const d = 0.16 * Math.sin(localTime * 5 * speed);
-    scaleX *= 1 + d; scaleY *= 1 - d * 0.5;
-  } else if (effId === 'squash') {
-    const d = 0.16 * Math.sin(localTime * 5 * speed);
-    scaleY *= 1 + d; scaleX *= 1 - d * 0.5;
-  } else if (effId === 'cameraPan') {
-    offsetX += Math.sin(localTime * 0.9 * speed) * 0.09;
-    scaleX *= 1.15; scaleY *= 1.15;
-  } else if (effId === 'cameraTilt') {
-    offsetY += Math.sin(localTime * 0.9 * speed) * 0.09;
-    scaleX *= 1.15; scaleY *= 1.15;
-  } else if (effId === 'cameraRoll') {
-    rotBoost += Math.sin(localTime * 1.6 * speed) * 6;
-    scaleX *= 1.12; scaleY *= 1.12;
-  } else if (effId === 'cameraOrbit') {
-    offsetX += Math.sin(localTime * 1.4 * speed) * 0.05;
-    offsetY += Math.cos(localTime * 1.4 * speed) * 0.03;
-    scaleX *= 1.1; scaleY *= 1.1;
-  } else if (effId === 'depth25d') {
-    scaleX *= 1.08 + 0.04 * Math.sin(localTime * 1.5);
-    scaleY *= 1.08 + 0.04 * Math.sin(localTime * 1.5);
-  } else if (effId === 'rotation3d') {
-    scaleX *= Math.cos(localTime * 2.4 * speed);
-  } else if (effId === 'orthographicProjection') {
-    scaleX *= 0.88; scaleY *= 0.88;
-  } else if (effId === 'perspectiveProjection') {
-    scaleX *= 1.06; scaleY *= 0.94;
-  } else if (effId === 'autoVideoFade') {
-    if (localTime < 0.5) alpha *= localTime / 0.5;
-    if (clip.duration - localTime < 0.5) alpha *= Math.max(0, (clip.duration - localTime) / 0.5);
+  for (const effId of effectIds) {
+    if (effId === 'rotate') rotBoost += clip.effectAngle ?? 12;
+    else if (effId === 'pulse') {
+      const s = 1 + 0.08 * Math.sin(localTime * 6 * speed);
+      scaleX *= s;
+      scaleY *= s;
+    } else if (effId === 'flash') {
+      alpha *= 0.62 + 0.38 * Math.abs(Math.sin(localTime * 10 * speed));
+    } else if (effId === 'strobe') {
+      alpha *= Math.sin(localTime * 28 * speed) > 0 ? 1 : 0.15;
+    } else if (effId === 'spin') {
+      rotBoost += localTime * 45 * speed;
+    } else if (effId === 'slowZoom' || effId === 'cameraZoom' || effId === 'cameraDolly') {
+      const zoom = 1 + Math.min(0.38, localTime * 0.055 * speed);
+      scaleX *= zoom;
+      scaleY *= zoom;
+    } else if (effId === 'slowZoomRandom' || effId === 'parallax') {
+      const zoom = 1 + Math.min(0.32, localTime * 0.045 * speed);
+      scaleX *= zoom;
+      scaleY *= zoom;
+      offsetX += Math.sin(localTime * 0.7 * speed) * 0.035;
+      offsetY += Math.cos(localTime * 0.6 * speed) * 0.035;
+    } else if (effId === 'crashZoom') {
+      const dur = Math.max(0.15, 0.45 / speed);
+      const zoom = localTime < dur ? 1.55 - 0.55 * (localTime / dur) : 1;
+      scaleX *= zoom;
+      scaleY *= zoom;
+    } else if (effId === 'cameraShake' || effId === 'camera25dShake' || effId === 'frameJitter') {
+      const amp = (effId === 'frameJitter' ? 0.008 : 0.018) * intensity;
+      offsetX += Math.sin(localTime * 34) * amp;
+      offsetY += Math.cos(localTime * 41) * amp;
+      rotBoost += Math.sin(localTime * 27) * 1.4 * intensity;
+    } else if (effId === 'earthquakeShake') {
+      offsetX += Math.sin(localTime * 58) * 0.045 * intensity;
+      offsetY += Math.cos(localTime * 63) * 0.04 * intensity;
+      rotBoost += Math.sin(localTime * 47) * 3.2 * intensity;
+    } else if (effId === 'horizontalShake') {
+      offsetX += Math.sin(localTime * 48) * 0.04 * intensity;
+    } else if (effId === 'verticalShake') {
+      offsetY += Math.sin(localTime * 48) * 0.04 * intensity;
+    } else if (effId === 'bounce') {
+      offsetY -= Math.abs(Math.sin(localTime * 4.5 * speed)) * 0.08;
+    } else if (effId === 'swing') {
+      rotBoost += Math.sin(localTime * 3.5 * speed) * 10;
+    } else if (effId === 'wiggle') {
+      offsetX += Math.sin(localTime * 11 * speed) * 0.018;
+      offsetY += Math.cos(localTime * 13 * speed) * 0.018;
+      rotBoost += Math.sin(localTime * 9 * speed) * 3.5;
+    } else if (effId === 'floating') {
+      offsetY += Math.sin(localTime * 2.2 * speed) * 0.04;
+    } else if (effId === 'breathing') {
+      offsetY += Math.sin(localTime * 1.8 * speed) * 0.02;
+      const scale = 1 + 0.03 * Math.sin(localTime * 1.8 * speed);
+      scaleX *= scale;
+      scaleY *= scale;
+    } else if (effId === 'stretch') {
+      const d = 0.16 * Math.sin(localTime * 5 * speed);
+      scaleX *= 1 + d;
+      scaleY *= 1 - d * 0.5;
+    } else if (effId === 'squash') {
+      const d = 0.16 * Math.sin(localTime * 5 * speed);
+      scaleY *= 1 + d;
+      scaleX *= 1 - d * 0.5;
+    } else if (effId === 'cameraPan') {
+      offsetX += Math.sin(localTime * 0.9 * speed) * 0.09;
+      scaleX *= 1.15;
+      scaleY *= 1.15;
+    } else if (effId === 'cameraTilt') {
+      offsetY += Math.sin(localTime * 0.9 * speed) * 0.09;
+      scaleX *= 1.15;
+      scaleY *= 1.15;
+    } else if (effId === 'cameraRoll') {
+      rotBoost += Math.sin(localTime * 1.6 * speed) * 6;
+      scaleX *= 1.12;
+      scaleY *= 1.12;
+    } else if (effId === 'cameraOrbit') {
+      offsetX += Math.sin(localTime * 1.4 * speed) * 0.05;
+      offsetY += Math.cos(localTime * 1.4 * speed) * 0.03;
+      scaleX *= 1.1;
+      scaleY *= 1.1;
+    } else if (effId === 'depth25d') {
+      scaleX *= 1.08 + 0.04 * Math.sin(localTime * 1.5);
+      scaleY *= 1.08 + 0.04 * Math.sin(localTime * 1.5);
+    } else if (effId === 'rotation3d') {
+      scaleX *= Math.cos(localTime * 2.4 * speed);
+    } else if (effId === 'orthographicProjection') {
+      scaleX *= 0.88;
+      scaleY *= 0.88;
+    } else if (effId === 'perspectiveProjection') {
+      scaleX *= 1.06;
+      scaleY *= 0.94;
+    } else if (effId === 'autoVideoFade') {
+      if (localTime < 0.5) alpha *= localTime / 0.5;
+      if (clip.duration - localTime < 0.5) alpha *= Math.max(0, (clip.duration - localTime) / 0.5);
+    }
   }
 
   // Combinable Per-Clip Preset Animations (In + Loop + Out)
@@ -300,18 +397,37 @@ export class StageRenderer {
       const inner = buffer.getContext('2d');
       inner.clearRect(0,0,width,height);
       const t = time - clip.start + (clip.trimStart || 0);
-      inner.save();
-      const zoom = valueAt(source,'zoom',local);
-      inner.translate(width * (.5 + valueAt(source,'cameraX',local)/100), height * (.5 + valueAt(source,'cameraY',local)/100));
-      inner.rotate(valueAt(source,'roll',local)*Math.PI/180);
-      inner.scale(zoom,zoom);
-      inner.translate(-width/2,-height/2);
+      this.layerBuffers ??= [];
+      const layerBuffers = this.layerBuffers[depth] ??= new Map();
       for (let i = clip.children.length-1; i >= 0; i--) {
         const child = clip.children[i];
-        if (!child.sourceTrackMeta?.hidden && t >= child.start && t < child.start + child.duration)
-          this.drawLayer(inner, child, assets, t, width, height, child.sourceTrackMeta?.blendMode, depth+1);
+        if (child.sourceTrackMeta?.hidden || t < child.start || t >= child.start + child.duration) continue;
+        let layerBuffer = layerBuffers.get(child.id);
+        if (!layerBuffer) {
+          layerBuffer = document.createElement('canvas');
+          layerBuffers.set(child.id, layerBuffer);
+        }
+        if (layerBuffer.width !== width || layerBuffer.height !== height) {
+          layerBuffer.width = width;
+          layerBuffer.height = height;
+        }
+        const layerCtx = layerBuffer.getContext('2d');
+        layerCtx.clearRect(0, 0, width, height);
+        this.drawLayer(layerCtx, child, assets, t, width, height, 'source-over', depth + 1);
+        inner.save();
+        inner.globalCompositeOperation = child.blendMode || child.sourceTrackMeta?.blendMode || 'source-over';
+        drawCameraPOV(
+          inner,
+          layerBuffer,
+          source,
+          local,
+          width,
+          height,
+          valueAt(child, 'z', motionTime(child, t)),
+          false,
+        );
+        inner.restore();
       }
-      inner.restore();
       clip.focusBlur = valueAt(source,'focus',local);
       this.drawVisualClip(ctx, clip, {element:buffer,width,height}, time,width,height,blend);
     } else if (clip.text || clip.track.startsWith('text')) {
@@ -347,8 +463,7 @@ export class StageRenderer {
     const posY = height / 2 + (kfY / 100) * height + env.offsetY * height;
     const rad = ((kfRot + env.rotBoost) * Math.PI) / 180;
 
-    const effId = clip.effectPreset || 'none';
-    const needsTrail = ['motionTrail', 'ghosting', 'echo', 'timeEcho'].includes(effId);
+    const needsTrail = getEffectStack(clip).some((id) => ['motionTrail', 'ghosting', 'echo', 'timeEcho'].includes(id));
     const trailFrames = needsTrail ? this.captureTrailFrame(clip.id, el) : null;
 
     ctx.save();
@@ -564,7 +679,7 @@ export class StageRenderer {
       const targetMediaTime = (clip.trimStart || 0) + localTime * (clip.speed ?? 1);
       const drift = Math.abs((el.currentTime || 0) - targetMediaTime);
 
-      if (clip.effectPreset === 'frameFreeze') {
+      if (getEffectStack(clip).includes('frameFreeze')) {
         if (!el.paused) el.pause();
         if (drift > 0.04 && Number.isFinite(targetMediaTime)) {
           try { el.currentTime = Math.max(0, Math.min(asset.duration || targetMediaTime, targetMediaTime)); } catch {}

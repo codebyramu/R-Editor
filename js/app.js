@@ -57,6 +57,7 @@ import {
   renderTransitionsDrawer,
 } from './panels.js';
 import { TRACK_BLEND_MODES } from './timeline.js';
+import { getEffectStack, toggleEffectStack } from './effect-stacks.js';
 
 const TEXT_STYLES = [
   { id: 'plain', label: 'Text', group: 'Plain text', content: 'Your text here', fontSize: 50, color: '#ffffff', animation: 'fade', y: 0 },
@@ -446,6 +447,25 @@ function syncViewportAspectRatio() {
   if (resized && stageRenderer) renderStageAndTime();
 }
 
+function syncFullscreenStageLayout() {
+  const frame = $('stage-canvas-frame');
+  const controls = $('stage-fullscreen-controls');
+  const isFullscreen = document.fullscreenElement === frame;
+  controls.hidden = !isFullscreen;
+  $('btn-fullscreen-stage').hidden = isFullscreen;
+  if (!isFullscreen) {
+    syncViewportAspectRatio();
+    return;
+  }
+
+  const ratio = dom.stageCanvas.width / dom.stageCanvas.height;
+  const maxWidth = Math.max(220, window.innerWidth - 32);
+  const maxHeight = Math.max(150, window.innerHeight - 100);
+  const width = Math.min(maxWidth, maxHeight * ratio);
+  dom.stageViewport.style.width = `${Math.floor(width)}px`;
+  dom.stageViewport.style.height = `${Math.floor(width / ratio)}px`;
+}
+
 function updateTimelineActionButtons() {
   const clip = getSelectedClip();
   dom.btnDuplicate.disabled = !clip;
@@ -573,6 +593,15 @@ function renderStageAndTime() {
     updateMotionClock($('motion-workspace'), state.currentTime - startOf(workspaceRoot()), state.pxPerSec);
   timeline.renderPlayhead(state.currentTime);
   updateTimecode();
+  const fullscreenTime = $('fullscreen-timecode');
+  if (fullscreenTime) {
+    fullscreenTime.textContent = `${formatTimecode(state.currentTime)} / ${formatTimecode(getContentDuration())}`;
+    $('fullscreen-play-toggle').textContent = state.isPlaying ? 'Pause' : 'Play';
+    $('fullscreen-play-toggle').setAttribute('aria-label', state.isPlaying ? 'Pause preview' : 'Play preview');
+    const scrubber = $('fullscreen-scrubber');
+    scrubber.max = String(Math.max(0.01, getContentDuration()));
+    scrubber.value = String(Math.min(state.currentTime, getContentDuration()));
+  }
   updateTimelineActionButtons();
   renderStageOverlayBox();
 }
@@ -941,6 +970,7 @@ function freezeFrameSelectedClip() {
   freeze.duration = 3.0;
   freeze.trimStart = (clip.trimStart || 0) + Math.max(0, state.currentTime - clip.start);
   freeze.effectPreset = 'frameFreeze';
+  freeze.effectStack = ['frameFreeze'];
   ownerOf(clip).push(freeze);
   state.selectedClipId = freeze.id;
   renderAll();
@@ -1064,8 +1094,43 @@ function renderLeftDrawer() {
   };
   dom.drawerTitle.textContent = titles[tab] || 'My media';
   body.innerHTML = '';
+  body.classList.remove('media-drop-active');
+  body.ondragenter = null;
+  body.ondragover = null;
+  body.ondragleave = null;
+  body.ondrop = null;
 
   if (tab === 'media') {
+    const dropOverlay = document.createElement('div');
+    dropOverlay.className = 'media-drop-overlay';
+    dropOverlay.hidden = true;
+    dropOverlay.innerHTML = '<strong>Release to drop</strong><span>Add files to your media library</span>';
+
+    const isFileDrag = (event) => Array.from(event.dataTransfer?.types || []).includes('Files');
+    body.ondragenter = (event) => {
+      if (!isFileDrag(event)) return;
+      event.preventDefault();
+      body.classList.add('media-drop-active');
+      dropOverlay.hidden = false;
+    };
+    body.ondragover = (event) => {
+      if (!isFileDrag(event)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'copy';
+    };
+    body.ondragleave = (event) => {
+      if (!isFileDrag(event) || (event.relatedTarget && body.contains(event.relatedTarget))) return;
+      body.classList.remove('media-drop-active');
+      dropOverlay.hidden = true;
+    };
+    body.ondrop = (event) => {
+      if (!isFileDrag(event)) return;
+      event.preventDefault();
+      body.classList.remove('media-drop-active');
+      dropOverlay.hidden = true;
+      handleFilesImported(event.dataTransfer.files);
+    };
+
     const splitCta = document.createElement('div');
     splitCta.className = 'import-split-btn';
     splitCta.innerHTML = `
@@ -1128,9 +1193,9 @@ function renderLeftDrawer() {
         <span class="prop-label">No local media imported</span>
         <span class="visual-tile-label">Click <strong>Import media</strong> above, drop files here, or click <strong>▾</strong> to generate a sample clip.</span>
       `;
-      body.append(splitCta, subBar, empty);
+      body.append(splitCta, subBar, empty, dropOverlay);
     } else {
-      body.append(splitCta, subBar, grid);
+      body.append(splitCta, subBar, grid, dropOverlay);
     }
     return;
   }
@@ -1509,8 +1574,8 @@ function renderRightRailAndDrawer() {
   }
 
   if (state.activeRightTab === 'animations') {
-    const props=state.camera ? cameraProps : ['x','y','scale','rotation','opacity'];
-    const ranges={x:[-150,150],y:[-150,150],scale:[.05,5],rotation:[-360,360],opacity:[0,1],cameraX:[-150,150],cameraY:[-150,150],zoom:[.1,8],roll:[-360,360],focus:[0,30]};
+    const props=state.camera ? cameraProps : ['x','y','z','scale','rotation','opacity'];
+    const ranges={x:[-150,150],y:[-150,150],z:[-100,100],scale:[.05,5],rotation:[-360,360],opacity:[0,1],cameraX:[-150,150],cameraY:[-150,150],cameraZ:[-100,100],cameraPitch:[-180,180],cameraYaw:[-180,180],zoom:[.1,8],roll:[-360,360],focus:[0,30]};
     for(const p of props){
       const [min,max]=ranges[p];
       body.append(buildRangeControl({label:motionProperties[p][0],min,max,step:motionProperties[p][2],value:+valueAt(clip,p,keyTime(clip)).toFixed(3),
@@ -1601,21 +1666,51 @@ function renderRightRailAndDrawer() {
     if (activeEff && activeEff.id !== 'none') {
       controlsBox.className = 'content-group-box';
       const p = activeEff.param || 'intensity';
-      if (p === 'chroma') {
+      if (p === 'chroma' || p === 'customKey') {
+        const keyProp = p === 'chroma' ? 'chromaKeyColor' : 'customColor';
+        const presetColor = {
+          green: '#00b140',
+          blue: '#0047bb',
+          red: '#d2232d',
+        }[clip.chromaColor || activeEff.defaultColor || 'green'];
         controlsBox.innerHTML = `
-          <div class="prop-row"><span class="prop-label">Screen color</span>
-            <select class="select-field" id="eff-chroma-col" style="width:110px;">
-              <option value="green">Green</option>
-              <option value="blue">Blue</option>
-              <option value="red">Red</option>
-            </select>
+          <div class="prop-row">
+            <label class="prop-label" for="eff-key-color">Color to remove</label>
+            <input type="color" id="eff-key-color" value="${clip[keyProp] || presetColor}" aria-label="Color to remove" style="width:36px;height:26px;background:none;border:none;">
+            <button type="button" class="mini-pill-btn" id="btn-pick-key-color" title="Pick a color from the screen">Pick color</button>
           </div>
+          <span class="visual-tile-label">Choose or sample any color. Raise the threshold to remove more similar colors.</span>
         `;
-        const colSel = controlsBox.querySelector('#eff-chroma-col');
-        colSel.value = clip.chromaColor || activeEff.defaultColor || 'green';
-        colSel.addEventListener('change', () => { commitHistory(); clip.chromaColor = colSel.value; onUpdate(); });
+        const colorInput = controlsBox.querySelector('#eff-key-color');
+        let colorChangeCommitted = false;
+        colorInput.addEventListener('input', () => {
+          if (!colorChangeCommitted) {
+            commitHistory();
+            colorChangeCommitted = true;
+          }
+          clip[keyProp] = colorInput.value;
+          onUpdate();
+        });
+        colorInput.addEventListener('change', () => { colorChangeCommitted = false; });
+        controlsBox.querySelector('#btn-pick-key-color').addEventListener('click', async () => {
+          const EyeDropper = window.EyeDropper;
+          if (!EyeDropper) {
+            showToast('Screen color picking is not supported in this browser. Use the color swatch instead.', 'info');
+            return;
+          }
+          try {
+            const { sRGBHex } = await new EyeDropper().open();
+            commitHistory();
+            clip[keyProp] = sRGBHex;
+            colorInput.value = sRGBHex;
+            onUpdate();
+          } catch (error) {
+            if (error?.name !== 'AbortError')
+              showToast(`Could not pick color: ${error?.message || String(error)}`, 'error');
+          }
+        });
         controlsBox.appendChild(buildRangeControl({
-          label: 'Screen threshold', min: 5, max: 95, value: valueAt(clip,'chromaThreshold',keyTime(clip)), unit: '%',
+          label: 'Removal threshold', min: 5, max: 95, value: valueAt(clip,'chromaThreshold',keyTime(clip)), unit: '%',
           onChangeCommit: commitHistory,
           onInput: (v) => { writeProperty(clip,'chromaThreshold',v); onUpdate(); },
         }));
@@ -1636,10 +1731,10 @@ function renderRightRailAndDrawer() {
           onChangeCommit: commitHistory,
           onInput: (v) => { writeProperty(clip,'bwThreshold',v); onUpdate(); },
         }));
-      } else if (p === 'customColor' || p === 'customKey' || p === 'backdropKey') {
-        const lbl = p === 'customKey' ? 'Key color' : p === 'backdropKey' ? 'Backdrop color' : 'Accent color';
+      } else if (p === 'customColor' || p === 'backdropKey') {
+        const lbl = p === 'backdropKey' ? 'Backdrop color' : 'Accent color';
         const keyProp = p === 'backdropKey' ? 'backdropColor' : 'customColor';
-        const defHex = p === 'customKey' ? '#00b140' : p === 'backdropKey' ? '#1e1965' : '#974cff';
+        const defHex = p === 'backdropKey' ? '#1e1965' : '#974cff';
         controlsBox.innerHTML = `
           <div class="prop-row"><span class="prop-label">${lbl}</span>
             <input type="color" id="eff-custom-col" value="${clip[keyProp] || defHex}" style="width:36px;height:26px;background:none;border:none;">
@@ -1647,7 +1742,7 @@ function renderRightRailAndDrawer() {
         `;
         controlsBox.querySelector('#eff-custom-col').addEventListener('input', (e) => { clip[keyProp] = e.target.value; onUpdate(); });
         controlsBox.appendChild(buildRangeControl({
-          label: p === 'customKey' ? 'Similarity' : 'Intensity', min: 10, max: 150, value: valueAt(clip,'effectIntensity',keyTime(clip)), unit: '%',
+          label: 'Intensity', min: 10, max: 150, value: valueAt(clip,'effectIntensity',keyTime(clip)), unit: '%',
           onChangeCommit: commitHistory,
           onInput: (v) => { writeProperty(clip,'effectIntensity',v); onUpdate(); },
         }));
@@ -1689,7 +1784,8 @@ function renderRightRailAndDrawer() {
 
       const pendingImgs = [];
       for (const eff of filtered) {
-        const isActive = (clip.effectPreset || 'none') === eff.id;
+        const activeEffectStack = getEffectStack(clip);
+        const isActive = eff.id === 'none' ? activeEffectStack.length === 0 : activeEffectStack.includes(eff.id);
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = `visual-tile${isActive ? ' active' : ''}`;
@@ -1707,8 +1803,9 @@ function renderRightRailAndDrawer() {
         }
         btn.addEventListener('click', () => {
           commitHistory();
-          clip.effectPreset = eff.id;
-          if (eff.defaultColor) clip.chromaColor = eff.defaultColor;
+          const stack = toggleEffectStack(clip, eff.id);
+          if (eff.defaultColor && stack.includes(eff.id) && clip.effectPreset === eff.id)
+            clip.chromaColor = eff.defaultColor;
           renderRightRailAndDrawer();
           onUpdate();
         });
@@ -1753,9 +1850,12 @@ function renderRightRailAndDrawer() {
       state.effectSearch = e.target.value;
       populateEffectsGrid();
     });
+    const stackHint = document.createElement('span');
+    stackHint.className = 'visual-tile-label';
+    stackHint.textContent = 'Select multiple effects to combine them. Select an active effect to remove it.';
     body.append(search, catRow);
     if (controlsBox.childNodes.length) body.append(controlsBox);
-    body.append(grid);
+    body.append(stackHint, grid);
     return;
   }
 
@@ -2486,8 +2586,27 @@ function bindEvents() {
     syncViewportAspectRatio();
   });
   $('btn-fullscreen-stage').addEventListener('click', () => {
-    if (!document.fullscreenElement) dom.stageViewport.requestFullscreen?.().catch(() => {});
-    else document.exitFullscreen?.().catch(() => {});
+    const frame = $('stage-canvas-frame');
+    const request = document.fullscreenElement
+      ? document.exitFullscreen?.()
+      : frame.requestFullscreen?.();
+    if (request) request.catch((error) => showToast(`Could not change fullscreen mode: ${error.message}`, 'error'));
+    else showToast('Fullscreen mode is not available in this browser', 'error');
+  });
+  $('fullscreen-play-toggle').addEventListener('click', () => setPlaying(!state.isPlaying));
+  $('fullscreen-exit').addEventListener('click', () => {
+    document.exitFullscreen()?.catch((error) => showToast(`Could not exit fullscreen: ${error.message}`, 'error'));
+  });
+  $('fullscreen-scrubber').addEventListener('input', (event) => {
+    if (state.isPlaying) setPlaying(false);
+    seekTo(Number(event.currentTarget.value));
+  });
+  document.addEventListener('fullscreenchange', () => {
+    syncFullscreenStageLayout();
+    renderStageAndTime();
+  });
+  window.addEventListener('resize', () => {
+    if (document.fullscreenElement === $('stage-canvas-frame')) syncFullscreenStageLayout();
   });
 
   document.querySelectorAll('.left-rail-btn').forEach((btn) => {

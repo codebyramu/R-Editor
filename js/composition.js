@@ -17,13 +17,17 @@ export const motionProperties = {
   exposure: ['Exposure', 100, 1],
   contrast: ['Contrast', 100, 1],
   saturation: ['Saturation', 100, 1],
+  z: ['Layer depth', 0, 1],
   cameraX: ['Camera X', 0, 1],
   cameraY: ['Camera Y', 0, 1],
+  cameraZ: ['Camera Z (Dolly)', 0, 1],
   zoom: ['Zoom', 1, 0.01],
-  roll: ['Camera rotation', 0, 1],
+  cameraPitch: ['Camera pitch', 0, 1],
+  cameraYaw: ['Camera yaw', 0, 1],
+  roll: ['Camera roll', 0, 1],
   focus: ['Focus blur (px)', 0, 0.1],
 };
-export const cameraProps = ['cameraX', 'cameraY', 'zoom', 'roll', 'focus'];
+export const cameraProps = ['cameraX', 'cameraY', 'cameraZ', 'cameraPitch', 'cameraYaw', 'roll', 'zoom', 'focus'];
 export function motionTime(clip, time) {
   return time - clip.start + (clip.motionOffset || 0);
 }

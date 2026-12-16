@@ -72,6 +72,27 @@ export function renderMotionWorkspace({
     });
   if (parent) button(toolbar, '↑ Parent', () => open(parent));
   toolbar.append(node('strong', 'motion-clip-title', root.label || 'Clip'));
+  if (state.camera)
+    toolbar.append(node('span', 'motion-camera-hint', '3D POV · keyframe camera and layer depth'));
+  if (state.camera) {
+    const views = node('div', 'motion-camera-views');
+    for (const view of [
+      { label: 'Front', pitch: 0, yaw: 0 },
+      { label: 'Left', pitch: 0, yaw: -40 },
+      { label: 'Right', pitch: 0, yaw: 40 },
+      { label: 'Up', pitch: 35, yaw: 0 },
+      { label: 'Down', pitch: -35, yaw: 0 },
+    ]) {
+      button(views, view.label, () => {
+        history();
+        const t = (root.motionOffset || 0) + Math.max(0, Math.min(root.duration, state.currentTime - originTime));
+        setKey(root, 'cameraPitch', t, view.pitch);
+        setKey(root, 'cameraYaw', t, view.yaw);
+        save();
+      });
+    }
+    toolbar.append(views);
+  }
   const clock = node('output', 'motion-clock');
   toolbar.append(clock);
   container.append(toolbar);
@@ -220,7 +241,7 @@ export function renderMotionWorkspace({
       : Object.keys(motionProperties).filter((p) => !cameraProps.includes(p));
     const expanded = state.expanded.has(clip.id + camera);
     const { head, lane } = row('', selected ? 'current' : '');
-    const label = camera ? 'Camera' : clip.label || clip.text?.content || 'Clip';
+    const label = camera ? 'Camera POV' : clip.label || clip.text?.content || 'Clip';
     if (!camera && clip.children) head.classList.add('motion-compound-head');
     const toggle = button(head, expanded ? '▾' : '▸', () => {
       const id = clip.id + camera;

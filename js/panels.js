@@ -41,6 +41,7 @@ import {
   previewSoundEffect,
 } from './elements-library.js';
 import { TRACK_BLEND_MODES } from './timeline.js';
+import { getEffectStack, getFilterStack, toggleFilterStack } from './effect-stacks.js';
 
 function startHoverCanvasLoop(canvas, drawFn) {
   let raf = null;
@@ -430,6 +431,13 @@ export function renderAnimationsPanel({ body, clip, commitHistory, onUpdate, bui
 export function renderFiltersPanel({ writeProperty, body, state, clip, thumbSource, cacheKey, renderCatalogThumbnail, commitHistory, onUpdate, buildRangeControl, showToast }) {
   if (!state.filterCat) state.filterCat = 'all';
   body.innerHTML = '';
+  const applyLookPatch = (patch) => {
+    Object.assign(clip, patch);
+    if (!Array.isArray(patch.filterStack) && Object.hasOwn(patch, 'filterPreset'))
+      clip.filterStack = patch.filterPreset && patch.filterPreset !== 'none' ? [patch.filterPreset] : [];
+    if (!Array.isArray(patch.effectStack) && Object.hasOwn(patch, 'effectPreset'))
+      clip.effectStack = patch.effectPreset && patch.effectPreset !== 'none' ? [patch.effectPreset] : [];
+  };
 
   const search = document.createElement('div');
   search.className = 'search-box';
@@ -475,7 +483,7 @@ export function renderFiltersPanel({ writeProperty, body, state, clip, thumbSour
     b.textContent = fs.label;
     b.addEventListener('click', () => {
       commitHistory();
-      Object.assign(clip, fs.patch);
+      applyLookPatch(fs.patch);
       onUpdate();
       showToast(`Applied filter set: ${fs.label}`, 'success');
     });
@@ -495,7 +503,7 @@ export function renderFiltersPanel({ writeProperty, body, state, clip, thumbSour
         return;
       }
       commitHistory();
-      Object.assign(clip, cp.patch);
+      applyLookPatch(cp.patch);
       onUpdate();
       showToast(`Applied ${cp.name}`, 'success');
     });
@@ -521,7 +529,9 @@ export function renderFiltersPanel({ writeProperty, body, state, clip, thumbSour
       name,
       patch: {
         filterPreset: clip.filterPreset,
+        filterStack: [...getFilterStack(clip)],
         effectPreset: clip.effectPreset,
+        effectStack: [...getEffectStack(clip)],
         exposure: clip.exposure,
         contrast: clip.contrast,
         saturation: clip.saturation,
@@ -535,7 +545,9 @@ export function renderFiltersPanel({ writeProperty, body, state, clip, thumbSour
   presetBox.querySelector('#btn-copy-preset').addEventListener('click', () => {
     state.copiedColorPreset = {
       filterPreset: clip.filterPreset,
+      filterStack: [...getFilterStack(clip)],
       effectPreset: clip.effectPreset,
+      effectStack: [...getEffectStack(clip)],
       exposure: clip.exposure,
       contrast: clip.contrast,
       saturation: clip.saturation,
@@ -547,7 +559,7 @@ export function renderFiltersPanel({ writeProperty, body, state, clip, thumbSour
   presetBox.querySelector('#btn-paste-preset').addEventListener('click', () => {
     if (!state.copiedColorPreset) { showToast('Copy a clip look first', 'info'); return; }
     commitHistory();
-    Object.assign(clip, state.copiedColorPreset);
+    applyLookPatch(state.copiedColorPreset);
     onUpdate();
     showToast('Pasted color look', 'success');
   });
@@ -560,7 +572,8 @@ export function renderFiltersPanel({ writeProperty, body, state, clip, thumbSour
     for (const flt of FILTERS) {
       if (state.filterCat !== 'all' && flt.cat !== state.filterCat && flt.id !== 'none') continue;
       if (q && !flt.label.toLowerCase().includes(q)) continue;
-      const active = (clip.filterPreset || 'none') === flt.id;
+      const activeFilterStack = getFilterStack(clip);
+      const active = flt.id === 'none' ? activeFilterStack.length === 0 : activeFilterStack.includes(flt.id);
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = `visual-tile${active ? ' active' : ''}`;
@@ -572,7 +585,7 @@ export function renderFiltersPanel({ writeProperty, body, state, clip, thumbSour
       }
       btn.addEventListener('click', () => {
         commitHistory();
-        clip.filterPreset = flt.id;
+        toggleFilterStack(clip, flt.id);
         renderFiltersPanel({ writeProperty, body, state, clip, thumbSource, cacheKey, renderCatalogThumbnail, commitHistory, onUpdate, buildRangeControl, showToast });
         onUpdate();
       });
@@ -585,6 +598,9 @@ export function renderFiltersPanel({ writeProperty, body, state, clip, thumbSour
     populate();
   });
 
+  const stackHint = document.createElement('span');
+  stackHint.className = 'visual-tile-label';
+  stackHint.textContent = 'Select multiple filters to combine them. Select an active filter to remove it.';
   body.append(search, catRow, presetBox);
   if ((clip.filterPreset || 'none') !== 'none') {
     body.append(buildRangeControl({
@@ -593,7 +609,7 @@ export function renderFiltersPanel({ writeProperty, body, state, clip, thumbSour
       onInput: (v) => { writeProperty(clip,'filterIntensity',v); onUpdate(); },
     }));
   }
-  body.append(grid);
+  body.append(stackHint, grid);
   populate();
 }
 
