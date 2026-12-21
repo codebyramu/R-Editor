@@ -173,8 +173,9 @@ export async function importLocalFile(file) {
     addedAt: Date.now(),
     duration: 5,
   };
-  await saveMediaBlob(id, file, meta);
-  return hydrateMediaAsset(meta, file);
+  const assetPromise = hydrateMediaAsset(meta, file);
+  saveMediaBlob(id, file, meta).catch(() => false);
+  return assetPromise;
 }
 
 export async function restoreLibraryAssets(savedLibrary = []) {

@@ -63,6 +63,7 @@ class AudioDspEngine {
     this.analyser = null;
     this.exportDest = null;
     this.nodes = new Map(); // clipId -> { el, src, out, ...dsp }
+    this.sourceNodes = new WeakMap(); // HTMLMediaElement -> MediaElementAudioSourceNode
     this.freqData = null;
     this.timeData = null;
   }
@@ -98,7 +99,13 @@ class AudioDspEngine {
     if (!mediaEl || this.nodes.has(clipId)) return this.nodes.get(clipId) || null;
     try {
       const ctx = this.ensureContext();
-      const src = ctx.createMediaElementSource(mediaEl);
+      let src = this.sourceNodes.get(mediaEl);
+      if (!src) {
+        src = ctx.createMediaElementSource(mediaEl);
+        this.sourceNodes.set(mediaEl, src);
+      } else {
+        try { src.disconnect(); } catch {}
+      }
       const gainNode = ctx.createGain();
       const panner = ctx.createStereoPanner();
       const bass = ctx.createBiquadFilter();
@@ -191,6 +198,7 @@ class AudioDspEngine {
   disconnectClip(clipId) {
     const g = this.nodes.get(clipId);
     if (!g) return;
+    try { g.src.disconnect(); } catch {}
     try { g.gainNode.disconnect(); } catch {}
     this.nodes.delete(clipId);
   }

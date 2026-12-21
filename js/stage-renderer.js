@@ -316,22 +316,95 @@ export class StageRenderer {
     } catch {}
   }
 
+  attachElementListeners(cached, el, asset) {
+    if (el.__ramuBound) return;
+    el.__ramuBound = true;
+
+    const applyPendingSeek = () => {
+      const entry = el.__ramuCacheEntry;
+      if (!entry || entry.pendingSeekTime === null || el.readyState < 1) return;
+      const maxDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : (asset.duration || entry.pendingSeekTime);
+      const target = Math.max(0, Math.min(maxDur, entry.pendingSeekTime));
+      entry.pendingSeekTime = null;
+      entry.lastSeekTarget = target;
+      entry.lastSeekStartedAt = performance.now();
+      try { el.currentTime = target; } catch {}
+    };
+
+    const onFrameReady = () => {
+      const entry = el.__ramuCacheEntry;
+      applyPendingSeek();
+      if (entry?.playingPending && el.paused && el.readyState >= 1) {
+        el.play().catch((err) => {
+          if (err?.name === 'NotAllowedError') {
+            el.muted = true;
+            el.play().catch(() => {});
+          }
+        });
+      }
+      if (el.readyState >= 2) this.scheduleMediaRedraw();
+    };
+
+    el.addEventListener('loadedmetadata', applyPendingSeek);
+    el.addEventListener('loadeddata', onFrameReady);
+    el.addEventListener('canplay', onFrameReady);
+    el.addEventListener('seeked', onFrameReady);
+    el.addEventListener('error', () => {
+      const entry = el.__ramuCacheEntry;
+      if (entry && el !== asset.element && asset.element && !asset.element.error) {
+        entry.el = asset.element;
+        asset.element.__ramuCacheEntry = entry;
+        this.attachElementListeners(entry, asset.element, asset);
+        audioEngine.disconnectClip(entry.clipId);
+        audioEngine.connectElement(entry.clipId, asset.element);
+        this.scheduleMediaRedraw();
+      }
+    });
+  }
+
   getPlayableElement(clip, asset) {
     if (!asset?.element) return null;
     if (asset.type !== 'video' && asset.type !== 'audio') return asset.element;
     const srcUrl = asset.objectUrl || asset.element.currentSrc || asset.element.src;
     // Key by clipId so detached audio & video referencing the same assetId never fight over currentTime/mute
     let cached = this.clipMediaCache.get(clip.id);
+    if (cached && cached.el?.error && cached.el !== asset.element && !asset.element.error) {
+      cached.el = asset.element;
+      asset.element.__ramuCacheEntry = cached;
+      this.attachElementListeners(cached, asset.element, asset);
+      audioEngine.disconnectClip(clip.id);
+      audioEngine.connectElement(clip.id, asset.element);
+    }
     if (!cached || cached.assetId !== asset.id || cached.srcUrl !== srcUrl) {
       if (cached?.el) {
         try { cached.el.pause(); } catch {}
         audioEngine.disconnectClip(clip.id);
       }
-      const el = document.createElement(asset.type === 'audio' ? 'audio' : 'video');
-      el.preload = 'auto';
-      if (asset.type === 'video') el.playsInline = true;
-      if (asset.element.crossOrigin) el.crossOrigin = asset.element.crossOrigin;
+
+      let elementInUse = false;
+      for (const [otherId, entry] of this.clipMediaCache.entries()) {
+        if (otherId !== clip.id && entry.el === asset.element) {
+          elementInUse = true;
+          break;
+        }
+      }
+
+      let el;
+      if (!elementInUse && !asset.element.error) {
+        el = asset.element;
+      } else {
+        el = document.createElement(asset.type === 'audio' ? 'audio' : 'video');
+        el.preload = 'auto';
+        if (asset.type === 'video') el.playsInline = true;
+        if (asset.element.crossOrigin) el.crossOrigin = asset.element.crossOrigin;
+        if (srcUrl) {
+          el.src = srcUrl;
+          el.load();
+        }
+      }
+
       cached = {
+        clipId: clip.id,
         assetId: asset.id,
         srcUrl,
         el,
@@ -342,43 +415,9 @@ export class StageRenderer {
         posterCtx: null,
         playingPending: false,
       };
+      el.__ramuCacheEntry = cached;
       this.clipMediaCache.set(clip.id, cached);
-
-      const applyPendingSeek = () => {
-        if (cached.pendingSeekTime === null || el.readyState < 1) return;
-        const maxDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : (asset.duration || cached.pendingSeekTime);
-        const target = Math.max(0, Math.min(maxDur, cached.pendingSeekTime));
-        cached.pendingSeekTime = null;
-        cached.lastSeekTarget = target;
-        cached.lastSeekStartedAt = performance.now();
-        try { el.currentTime = target; } catch {}
-      };
-
-      el.addEventListener('loadedmetadata', () => {
-        applyPendingSeek();
-      });
-
-      const onFrameReady = () => {
-        applyPendingSeek();
-        if (cached.playingPending && el.paused && el.readyState >= 1) {
-          el.play().catch((err) => {
-            if (err?.name === 'NotAllowedError') {
-              el.muted = true;
-              el.play().catch(() => {});
-            }
-          });
-        }
-        if (el.readyState >= 2) this.scheduleMediaRedraw();
-      };
-
-      el.addEventListener('loadeddata', onFrameReady);
-      el.addEventListener('canplay', onFrameReady);
-      el.addEventListener('seeked', onFrameReady);
-
-      if (srcUrl) {
-        el.src = srcUrl;
-        el.load();
-      }
+      this.attachElementListeners(cached, el, asset);
       audioEngine.connectElement(clip.id, el);
     }
     return cached.el;
@@ -804,7 +843,7 @@ export class StageRenderer {
 
       if (isPlaying) {
         if (cached) cached.playingPending = true;
-        if (drift > 0.28) seekElement(clampedTarget);
+        if (drift > 0.45) seekElement(clampedTarget);
         if (el.paused && el.readyState >= 1) {
           el.play().catch((err) => {
             if (err?.name === 'NotAllowedError') {
@@ -836,6 +875,7 @@ export class StageRenderer {
         if (cached.el && !cached.el.paused) cached.el.pause();
       }
       if (!knownClipIds.has(clipId)) {
+        if (cached.el) cached.el.__ramuCacheEntry = null;
         audioEngine.disconnectClip(clipId);
         this.clipMediaCache.delete(clipId);
       }
