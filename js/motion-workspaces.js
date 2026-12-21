@@ -471,10 +471,25 @@ export function renderMotionWorkspace({
   scroller.scrollTop = top;
   updateMotionClock(container, state.currentTime - originTime, px);
 }
-export function updateMotionClock(container, time, px) {
+export function updateMotionClock(container, time, px, autoScroll = false) {
   const cursor = container.querySelector('.motion-cursor');
   if (cursor) {
-    cursor.style.left = 'calc(var(--head-width) + ' + Math.max(0, time) * px + 'px)';
+    const x = Math.max(0, time) * px;
+    cursor.style.left = 'calc(var(--head-width) + ' + x + 'px)';
     container.querySelector('.motion-clock').value = time.toFixed(2) + ' s';
+    if (autoScroll) {
+      const scroller = container.querySelector('.motion-grid-scroll');
+      const headW = container.querySelector('.motion-head')?.offsetWidth || 180;
+      const trackVisW = scroller ? scroller.clientWidth - headW : 0;
+      if (scroller && trackVisW > 40) {
+        const left = scroller.scrollLeft;
+        const rightPad = Math.min(72, trackVisW * 0.2);
+        if (x > left + trackVisW - rightPad) {
+          scroller.scrollLeft = Math.max(0, x - Math.min(trackVisW * 0.25, 160));
+        } else if (x < left + 16) {
+          scroller.scrollLeft = Math.max(0, x - 32);
+        }
+      }
+    }
   }
 }

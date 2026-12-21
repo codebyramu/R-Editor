@@ -678,7 +678,7 @@ export class StageRenderer {
     if (env.alpha <= 0.002) return;
 
     const textCfg = clip.text || {};
-    let textStr = textCfg.content || 'Text';
+    let textStr = textCfg.content ?? 'Text';
     const anim = textCfg.animation || 'none';
     const animDur = 0.55;
     let animOffsetY = 0;
@@ -706,7 +706,7 @@ export class StageRenderer {
     const fontFamily = textCfg.fontFamily || '"Segoe UI Variable", "Segoe UI", sans-serif';
     const align = textCfg.align || 'center';
     const lines = textStr.split('\n');
-    const lineHeight = fontSize * 1.24;
+    const lineHeight = fontSize * (textCfg.lineHeight || 1.24);
 
     const kfX = evaluateKeyframes(clip.keyframes?.x, env.localTime, clip.x ?? 0);
     const kfY = evaluateKeyframes(clip.keyframes?.y, env.localTime, clip.y ?? 0);
@@ -794,11 +794,43 @@ export class StageRenderer {
     });
 
     if (textCfg.secondaryText) {
-      ctx.font = `500 ${Math.round(fontSize * 0.56)}px ${fontFamily}`;
+      const secLines = String(textCfg.secondaryText).split('\n');
+      const secSize = Math.round(fontSize * 0.56);
+      const secLineH = secSize * 1.24;
+      ctx.font = `500 ${secSize}px ${fontFamily}`;
       ctx.fillStyle = textCfg.secondaryColor || '#c5b8e8';
-      ctx.fillText(textCfg.secondaryText, 0, (blockH / 2) + fontSize * 0.45);
+      secLines.forEach((secLine, idx) => {
+        ctx.fillText(secLine, 0, (blockH / 2) + fontSize * 0.45 + idx * secLineH);
+      });
     }
     ctx.restore();
+  }
+
+  measureTextBoxPct(clip, scale = 1, width = this.canvas.width, height = this.canvas.height) {
+    const textCfg = clip?.text || {};
+    const fontSize = ((textCfg.fontSize || 48) * width) / 1280;
+    const fontWeight = textCfg.fontWeight || '700';
+    const fontStyle = textCfg.italic ? 'italic' : 'normal';
+    const fontFamily = textCfg.fontFamily || '"Segoe UI Variable", "Segoe UI", sans-serif';
+    const lines = (textCfg.content ?? 'Text').split('\n');
+    const lineHeight = fontSize * (textCfg.lineHeight || 1.24);
+    this.ctx.save();
+    this.ctx.font = `${fontStyle} ${fontWeight} ${fontSize}px ${fontFamily}`;
+    let maxW = Math.max(...lines.map((l) => this.ctx.measureText(l).width), 60);
+    let totalH = Math.max(1, lines.length) * lineHeight;
+    if (textCfg.secondaryText) {
+      const secLines = String(textCfg.secondaryText).split('\n');
+      const secSize = Math.round(fontSize * 0.56);
+      this.ctx.font = `500 ${secSize}px ${fontFamily}`;
+      maxW = Math.max(maxW, ...secLines.map((l) => this.ctx.measureText(l).width));
+      totalH += fontSize * 0.45 + secLines.length * (secSize * 1.24);
+    }
+    this.ctx.restore();
+    const padX = fontSize * 0.72;
+    const padY = fontSize * 0.42;
+    const wPct = Math.max(10, ((maxW + padX * 2) * scale / Math.max(1, width)) * 100);
+    const hPct = Math.max(8, ((totalH + padY * 2) * scale / Math.max(1, height)) * 100);
+    return { wPct, hPct };
   }
 
   flattenActiveClips(clips, clock, muted = false, gain = 1, rootTime = clock, isCompoundChild = false, tracks = {}) {
@@ -849,7 +881,7 @@ export class StageRenderer {
         primaryMediaTime === null
         && asset.type === 'video'
         && !clip.isCompoundChild
-        && !clip.speedRamp?.enabled
+        && (!clip.speedRamp || clip.speedRamp === 'none')
         && !el.paused
         && Number.isFinite(el.currentTime)
       ) {
@@ -905,7 +937,9 @@ export class StageRenderer {
       if (Math.abs(el.playbackRate - speed) > 0.02) el.playbackRate = Math.max(0.25, Math.min(4, speed));
 
       const targetMediaTime = (clip.trimStart || 0) + localTime * (clip.speed ?? 1);
-      const maxDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : (asset.duration || targetMediaTime);
+      const rawMediaDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : (asset.duration || targetMediaTime);
+      const clipSourceEnd = (clip.trimStart || 0) + clip.duration * (clip.speed ?? 1);
+      const maxDur = Math.min(rawMediaDur, clipSourceEnd);
       const clampedTarget = Number.isFinite(targetMediaTime)
         ? Math.max(0, Math.min(maxDur, targetMediaTime))
         : 0;

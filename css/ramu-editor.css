@@ -778,12 +778,13 @@ button:disabled { opacity: 0.38; cursor: not-allowed; }
   align-items: center;
   justify-content: center;
   position: relative;
+  overflow: hidden;
 }
 
 .stage-viewport {
   position: relative;
   background: #000000;
-  overflow: hidden;
+  overflow: visible;
   max-width: 100%;
   max-height: 100%;
 }
@@ -798,6 +799,7 @@ button:disabled { opacity: 0.38; cursor: not-allowed; }
   position: absolute;
   inset: 0;
   pointer-events: none;
+  z-index: 4;
 }
 
 .stage-select-box {
@@ -805,6 +807,24 @@ button:disabled { opacity: 0.38; cursor: not-allowed; }
   border: 1.5px solid var(--accent-bright);
   pointer-events: auto;
   cursor: move;
+  touch-action: none;
+}
+
+.stage-inline-editor {
+  position: absolute;
+  z-index: 12;
+  transform-origin: center center;
+  background: rgba(15, 14, 24, 0.88);
+  color: #ffffff;
+  border: 1.5px solid var(--accent-bright);
+  border-radius: 6px;
+  padding: 6px 10px;
+  resize: none;
+  outline: none;
+  font-family: inherit;
+  line-height: 1.24;
+  pointer-events: auto;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 
 .stage-handle {

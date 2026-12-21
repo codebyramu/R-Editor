@@ -44,6 +44,7 @@ export class TimelineController {
     onMutateClip,
     onCommitHistory,
     onDropAsset,
+    onDropTextPreset,
     onCreateTrack,
     onContextMenu,
     onCutTransitionClick,
@@ -63,6 +64,7 @@ export class TimelineController {
     this.onMutateClip = onMutateClip;
     this.onCommitHistory = onCommitHistory;
     this.onDropAsset = onDropAsset;
+    this.onDropTextPreset = onDropTextPreset;
     this.onCreateTrack = onCreateTrack;
     this.onContextMenu = onContextMenu;
     this.onCutTransitionClick = onCutTransitionClick;
@@ -143,8 +145,12 @@ export class TimelineController {
   }
 
   attachLaneDropHandlers(laneEl) {
+    const hasDropPayload = (ev) => {
+      const types = Array.from(ev.dataTransfer?.types || []);
+      return types.includes('text/ramu-asset-id') || types.includes('text/ramu-text-preset');
+    };
     laneEl.addEventListener('dragover', (ev) => {
-      if (!Array.from(ev.dataTransfer.types).includes('text/ramu-asset-id')) return;
+      if (!hasDropPayload(ev)) return;
       ev.preventDefault();
       const rect = laneEl.getBoundingClientRect();
       const insertBefore = ev.clientY - rect.top <= 10;
@@ -159,18 +165,38 @@ export class TimelineController {
       ev.preventDefault();
       const insertBeforeTrackId = laneEl.classList.contains('new-track-before') ? laneEl.dataset.track : null;
       laneEl.classList.remove('drag-target', 'new-track-before');
-      const assetId = ev.dataTransfer.getData('text/ramu-asset-id');
-      if (!assetId) return;
       const rect = laneEl.getBoundingClientRect();
       const { pxPerSec } = this.getState();
       const dropTime = Math.max(0, (ev.clientX - rect.left) / pxPerSec);
+      const textJson = ev.dataTransfer.getData('text/ramu-text-preset');
+      if (textJson) {
+        try {
+          const preset = JSON.parse(textJson);
+          this.onDropTextPreset?.(preset, laneEl.dataset.track, dropTime, insertBeforeTrackId);
+        } catch {}
+        return;
+      }
+      const assetId = ev.dataTransfer.getData('text/ramu-asset-id');
+      if (!assetId) return;
       this.onDropAsset(assetId, laneEl.dataset.track, dropTime, insertBeforeTrackId);
     });
   }
 
-  renderPlayhead(time) {
+  renderPlayhead(time, { autoScroll = false } = {}) {
     const { pxPerSec } = this.getState();
-    this.playheadEl.style.left = `${8 + Math.max(0, time * pxPerSec)}px`;
+    const x = 8 + Math.max(0, time * pxPerSec);
+    this.playheadEl.style.left = `${x}px`;
+    if (!autoScroll || !this.scrollEl) return;
+    const viewW = this.scrollEl.clientWidth;
+    if (viewW <= 0) return;
+    const left = this.scrollEl.scrollLeft;
+    const rightPad = Math.min(80, viewW * 0.18);
+    const leftPad = Math.min(48, viewW * 0.12);
+    if (x > left + viewW - rightPad) {
+      this.scrollEl.scrollLeft = Math.max(0, x - Math.min(viewW * 0.25, 180));
+    } else if (x < left + leftPad) {
+      this.scrollEl.scrollLeft = Math.max(0, x - leftPad);
+    }
   }
 
   render() {
@@ -528,20 +554,21 @@ export class TimelineController {
 
           const onMove = (mEv) => {
             const dt = (mEv.clientX - startX) / pxPerSec;
+            const speed = Math.max(0.1, clip.speed || 1);
             if (edge === 'left') {
-              const clampedDt = Math.max(-origTrimStart, Math.min(origDur - 0.3, dt));
+              const clampedDt = Math.max(-(origTrimStart / speed), Math.min(origDur - 0.3, dt));
               const nextStart = Math.max(0, origStart + clampedDt);
               this.onMutateClip(clip.id, {
                 start: nextStart,
                 duration: origDur - clampedDt,
-                trimStart: Math.max(0, origTrimStart + clampedDt),
+                trimStart: Math.max(0, origTrimStart + clampedDt * speed),
                 motionOffset: origMotionOffset + clampedDt,
               });
               if (scrubWhileDragging) this.onSeek(nextStart);
             } else {
               const maxDur = clip.track.startsWith('text') || clip.mediaType === 'image' || clip.elementData
                 ? 120
-                : Math.max(0.3, maxSourceDur - origTrimStart);
+                : Math.max(0.3, (maxSourceDur - origTrimStart) / speed);
               const nextDur = Math.max(0.3, Math.min(maxDur, origDur + dt));
               const dDur = nextDur - origDur;
               this.onMutateClip(clip.id, { duration: nextDur });

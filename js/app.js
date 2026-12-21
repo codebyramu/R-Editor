@@ -113,6 +113,7 @@ const state = {
   timelineExpanded: false,
   workspaceMode: 'timeline',
   rootId:null, multi:new Set(), expanded:new Set(), key:null, camera:false, autoKey:false,
+  draggingStageBox: false,
   stageVisualizerMode: 'none',
   rippleMode: false,
   rippleAllTracks: false,
@@ -487,16 +488,8 @@ function centerSelectedClip() {
   showToast('Selected element centered', 'success');
 }
 
-function renderStageOverlayBox() {
-  const layer = $('stage-overlay-layer');
-  layer.innerHTML = '';
-  const clip = getSelectedClip();
-  if (!clip || clip.track.startsWith('audio')) return;
-  if (state.currentTime < startOf(clip) || state.currentTime > startOf(clip) + clip.duration) return;
-
-  const box = document.createElement('div');
-  box.className = 'stage-select-box';
-  const props = state.camera ? ['cameraX', 'cameraY', 'zoom', 'roll'] : ['x', 'y', 'scale', 'rotation'];
+function computeStageBoxMetrics(clip, useCamera = false) {
+  const props = useCamera ? ['cameraX', 'cameraY', 'zoom', 'roll'] : ['x', 'y', 'scale', 'rotation'];
   const [x, y, scale, rotation] = props.map((p) => valueAt(clip, p, keyTime(clip)));
   const matrix = new DOMMatrix();
   for (const parent of clipPath(clip.id).slice(0, -1)) {
@@ -514,15 +507,112 @@ function renderStageOverlayBox() {
     }
   }
   const center = matrix.transformPoint(new DOMPoint(50 + x, 50 + y));
-  const cx = state.camera ? 50 : center.x;
-  const cy = state.camera ? 50 : center.y;
-  const wPct = state.camera ? 94 : clip.track === 'text' ? 54 : Math.min(96, Math.max(16, scale * 72));
-  const hPct = state.camera ? 94 : clip.track === 'text' ? 18 : Math.min(96, Math.max(16, scale * 72));
-  box.style.width = `${wPct}%`;
-  box.style.height = `${hPct}%`;
-  box.style.left = `${cx - wPct / 2}%`;
-  box.style.top = `${cy - hPct / 2}%`;
-  box.style.transform = 'rotate(' + rotation + 'deg)';
+  const cx = useCamera ? 50 : center.x;
+  const cy = useCamera ? 50 : center.y;
+  const isText = Boolean(clip.text || clip.track?.startsWith('text'));
+  let wPct;
+  let hPct;
+  let alignOffsetX = 0;
+  if (useCamera) {
+    wPct = 94;
+    hPct = 94;
+  } else if (isText && stageRenderer) {
+    const measured = stageRenderer.measureTextBoxPct(clip, scale);
+    wPct = measured.wPct;
+    hPct = measured.hPct;
+    const align = clip.text?.align || 'center';
+    if (align === 'left') alignOffsetX = wPct / 2;
+    else if (align === 'right') alignOffsetX = -wPct / 2;
+  } else {
+    wPct = Math.max(12, scale * 72);
+    hPct = Math.max(12, scale * 72);
+  }
+  return { props, x, y, scale, rotation, matrix, cx, cy, wPct, hPct, alignOffsetX };
+}
+
+function openInlineTextEditor(clip, metrics) {
+  const layer = $('stage-overlay-layer');
+  if (!layer || !clip) return;
+  layer.querySelector('.stage-inline-editor')?.remove();
+  if (!clip.text) clip.text = { content: clip.label || 'Text', fontSize: 48, color: '#ffffff' };
+
+  const editor = document.createElement('textarea');
+  editor.className = 'stage-inline-editor';
+  editor.value = clip.text.content ?? '';
+  const wPct = Math.max(24, metrics.wPct + 6);
+  const hPct = Math.max(14, metrics.hPct + 6);
+  editor.style.width = `${wPct}%`;
+  editor.style.minHeight = `${hPct}%`;
+  editor.style.left = `${metrics.cx + metrics.alignOffsetX - wPct / 2}%`;
+  editor.style.top = `${metrics.cy - hPct / 2}%`;
+  editor.style.transform = `rotate(${metrics.rotation}deg)`;
+  editor.style.textAlign = clip.text.align || 'center';
+  const rect = dom.stageViewport.getBoundingClientRect();
+  const pxScale = (rect.width || 640) / 1280;
+  editor.style.fontSize = `${Math.max(12, Math.round((clip.text.fontSize || 48) * pxScale * metrics.scale))}px`;
+
+  commitHistory();
+  let closed = false;
+  const closeEditor = () => {
+    if (closed) return;
+    closed = true;
+    editor.remove();
+    renderAll();
+    scheduleSave();
+  };
+
+  editor.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+  editor.addEventListener('input', () => {
+    clip.text.content = editor.value;
+    clip.label = (editor.value.split('\n')[0] || 'Text').slice(0, 32);
+    const sideArea = $('prop-text-content');
+    if (sideArea && sideArea.value !== editor.value) sideArea.value = editor.value;
+    stageRenderer.render(state.currentTime, state.isPlaying, state.previewMuted);
+    timeline.render();
+  });
+  editor.addEventListener('keydown', (ev) => {
+    ev.stopPropagation();
+    if (ev.key === 'Escape' || ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter')) {
+      ev.preventDefault();
+      closeEditor();
+    }
+  });
+  editor.addEventListener('blur', closeEditor);
+
+  layer.appendChild(editor);
+  editor.focus();
+  editor.select();
+}
+
+function renderStageOverlayBox() {
+  const layer = $('stage-overlay-layer');
+  const clip = getSelectedClip();
+  if (!clip || clip.track.startsWith('audio') || state.currentTime < startOf(clip) || state.currentTime > startOf(clip) + clip.duration) {
+    if (!state.draggingStageBox) layer.innerHTML = '';
+    return;
+  }
+
+  const m = computeStageBoxMetrics(clip, state.camera);
+  const applyBoxStyle = (boxEl) => {
+    boxEl.style.width = `${m.wPct}%`;
+    boxEl.style.height = `${m.hPct}%`;
+    boxEl.style.left = `${m.cx + m.alignOffsetX - m.wPct / 2}%`;
+    boxEl.style.top = `${m.cy - m.hPct / 2}%`;
+    boxEl.style.transform = `rotate(${m.rotation}deg)`;
+  };
+
+  if (state.draggingStageBox) {
+    const existing = layer.querySelector('.stage-select-box');
+    if (existing) applyBoxStyle(existing);
+    return;
+  }
+
+  if (layer.querySelector('.stage-inline-editor')) return;
+  layer.innerHTML = '';
+
+  const box = document.createElement('div');
+  box.className = 'stage-select-box';
+  applyBoxStyle(box);
   box.innerHTML = `
     <span class="stage-handle rotate" title="Rotate"></span><span class="stage-handle tl"></span>
     <span class="stage-handle tr"></span>
@@ -530,48 +620,71 @@ function renderStageOverlayBox() {
     <span class="stage-handle br"></span>
   `;
 
+  if (clip.text || clip.track.startsWith('text')) {
+    box.title = 'Drag freely (even outside frame) • Double-click to edit lines';
+    box.addEventListener('dblclick', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      openInlineTextEditor(clip, computeStageBoxMetrics(clip, false));
+    });
+  }
+
   box.addEventListener('pointerdown', (ev) => {
+    if (ev.detail >= 2 && (clip.text || clip.track.startsWith('text')) && !ev.target.closest('.stage-handle')) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      openInlineTextEditor(clip, computeStageBoxMetrics(clip, false));
+      return;
+    }
     ev.preventDefault();
-    commitHistory();
+    ev.stopPropagation();
+    state.draggingStageBox = true;
     const rect = dom.stageViewport.getBoundingClientRect();
     const startX = ev.clientX;
     const startY = ev.clientY;
     const handle = ev.target.closest('.stage-handle');
-    const centerX = rect.left + (cx * rect.width) / 100,
-      centerY = rect.top + (cy * rect.height) / 100;
+    const centerX = rect.left + (m.cx * rect.width) / 100;
+    const centerY = rect.top + (m.cy * rect.height) / 100;
     const dist = Math.max(1, Math.hypot(startX - centerX, startY - centerY));
+    let moved = false;
     const onMove = (mEv) => {
-      if (handle?.classList.contains('rotate'))
+      if (!moved && Math.hypot(mEv.clientX - startX, mEv.clientY - startY) < 2) return;
+      if (!moved) {
+        commitHistory();
+        moved = true;
+      }
+      if (handle?.classList.contains('rotate')) {
         writeProperty(
           clip,
-          props[3],
-          rotation +
+          m.props[3],
+          m.rotation +
             ((Math.atan2(mEv.clientY - centerY, mEv.clientX - centerX) -
               Math.atan2(startY - centerY, startX - centerX)) *
               180) /
               Math.PI,
         );
-      else if (handle)
+      } else if (handle) {
         writeProperty(
           clip,
-          props[2],
-          (scale * Math.hypot(mEv.clientX - centerX, mEv.clientY - centerY)) / dist,
+          m.props[2],
+          (m.scale * Math.hypot(mEv.clientX - centerX, mEv.clientY - centerY)) / dist,
         );
-      else {
-        const stageX = Math.max(8, Math.min(92, cx + ((mEv.clientX - startX) / rect.width) * 100));
-        const stageY = Math.max(8, Math.min(92, cy + ((mEv.clientY - startY) / rect.height) * 100));
-        const inverse = matrix.inverse();
-        const localStart = inverse.transformPoint(new DOMPoint(cx, cy));
+      } else {
+        const stageX = m.cx + ((mEv.clientX - startX) / rect.width) * 100;
+        const stageY = m.cy + ((mEv.clientY - startY) / rect.height) * 100;
+        const inverse = m.matrix.inverse();
+        const localStart = inverse.transformPoint(new DOMPoint(m.cx, m.cy));
         const localPosition = inverse.transformPoint(new DOMPoint(stageX, stageY));
-        writeProperty(clip, props[0], x + localPosition.x - localStart.x);
-        writeProperty(clip, props[1], y + localPosition.y - localStart.y);
+        writeProperty(clip, m.props[0], m.x + localPosition.x - localStart.x);
+        writeProperty(clip, m.props[1], m.y + localPosition.y - localStart.y);
       }
       renderStageAndTime();
     };
     const onUp = () => {
+      state.draggingStageBox = false;
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      finishEdit();
+      if (moved) finishEdit();
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -580,7 +693,7 @@ function renderStageOverlayBox() {
   layer.appendChild(box);
 }
 
-function renderStageAndTime() {
+function renderStageAndTime({ autoScroll = state.isPlaying } = {}) {
   const root = workspaceRoot();
   const time =
     root && !state.isPlaying && state.currentTime === startOf(root) + root.duration
@@ -588,8 +701,8 @@ function renderStageAndTime() {
       : state.currentTime;
   stageRenderer.render(time, state.isPlaying, state.previewMuted);
   if (state.workspaceMode === 'keyframes')
-    updateMotionClock($('motion-workspace'), state.currentTime - startOf(workspaceRoot()), state.pxPerSec);
-  timeline.renderPlayhead(state.currentTime);
+    updateMotionClock($('motion-workspace'), state.currentTime - startOf(workspaceRoot()), state.pxPerSec, autoScroll);
+  timeline.renderPlayhead(state.currentTime, { autoScroll });
   updateTimecode();
   const fullscreenTime = $('fullscreen-timecode');
   if (fullscreenTime) {
@@ -654,9 +767,9 @@ function setPlaying(nextPlaying) {
   }
 }
 
-function seekTo(time) {
+function seekTo(time, { autoScroll = false } = {}) {
   state.currentTime = Math.max(0, Math.min(getContentDuration(), time));
-  renderStageAndTime();
+  renderStageAndTime({ autoScroll });
 }
 
 function findNextEndOnTrack(track) {
@@ -723,17 +836,64 @@ function addAssetToTimeline(asset, preferredTrack = null, startTime = null, reco
   showToast(`Added "${asset.name}" to timeline`, 'success');
 }
 
-function addTextClip(preset) {
+function applyClipSpeed(clip, nextSpeed, baseSourceSpan = null) {
+  const oldSpeed = Math.max(0.1, clip.speed ?? 1);
+  const clampedSpeed = Math.max(0.25, Math.min(4, Number(nextSpeed) || 1));
+  const oldDuration = Math.max(0.2, clip.duration || 0.2);
+  const sourceSpan = Math.max(0.1, baseSourceSpan ?? (oldDuration * oldSpeed));
+  const newDuration = Math.max(0.2, +(sourceSpan / clampedSpeed).toFixed(3));
+  const ratio = newDuration / oldDuration;
+  const offset = clip.motionOffset || 0;
+
+  if (clip.keyframes) {
+    for (const keys of Object.values(clip.keyframes)) {
+      for (const k of keys) {
+        if (k.time >= offset) {
+          k.time = +(offset + (k.time - offset) * ratio).toFixed(3);
+        }
+      }
+    }
+  }
+
+  clip.speed = clampedSpeed;
+  clip.duration = newDuration;
+  if ((clip.fadeIn || 0) + (clip.fadeOut || 0) > newDuration) {
+    clip.fadeIn = Math.min(clip.fadeIn || 0, +(newDuration * 0.5).toFixed(2));
+    clip.fadeOut = Math.min(clip.fadeOut || 0, +(newDuration - (clip.fadeIn || 0)).toFixed(2));
+  }
+
+  const list = ownerOf(clip);
+  const following = list
+    .filter((c) => c !== clip && c.track === clip.track && c.start >= clip.start + oldDuration - 0.05)
+    .sort((a, b) => a.start - b.start);
+  const delta = newDuration - oldDuration;
+  if (state.rippleMode) {
+    for (const peer of following) peer.start = Math.max(0, +(peer.start + delta).toFixed(3));
+  } else if (delta > 0 && following.length) {
+    const overlap = (clip.start + newDuration) - following[0].start;
+    if (overlap > 0.001) {
+      for (const peer of following) peer.start = +(peer.start + overlap).toFixed(3);
+    }
+  }
+
+  const clipAbsStart = startOf(clip);
+  if (state.currentTime > clipAbsStart && state.currentTime <= clipAbsStart + oldDuration) {
+    state.currentTime = Math.min(state.currentTime, clipAbsStart + newDuration - 0.001);
+  }
+}
+
+function addTextClip(preset, { track = 'text', start = state.currentTime, x = 0, y = null } = {}) {
   commitHistory();
   const clip = {
     id: uid('text'),
     label: preset.label,
     mediaType: 'text',
-    track: 'text',
-    start: state.currentTime,
+    track,
+    start: Math.max(0, start),
     duration: 4.5,
-    x: 0,
-    y: preset.y ?? 0,
+    x,
+    y: y !== null ? y : (preset.y ?? 0),
+    scale: 100,
     rotation: 0,
     opacity: 1,
     fadeIn: 0.25,
@@ -750,6 +910,7 @@ function addTextClip(preset) {
       stylePreset: preset.stylePreset || preset.id || 'plain',
       fontFamily: preset.id === 'typewriter' ? '"Courier New", monospace' : '"Segoe UI Variable", "Segoe UI", sans-serif',
       fontSize: preset.fontSize || 48,
+      lineHeight: 1.24,
       fontWeight: '700',
       italic: false,
       align: 'center',
@@ -1015,7 +1176,7 @@ function jumpToMarker(dir = 1) {
   const target = dir > 0
     ? (markers.find((m) => m.time > t + 0.05) || markers[0])
     : ([...markers].reverse().find((m) => m.time < t - 0.05) || markers[markers.length - 1]);
-  seekTo(target.time);
+  seekTo(target.time, { autoScroll: true });
 }
 
 function addElementClip(label, elementData, track = 'overlay', duration = 3.5) {
@@ -1411,7 +1572,10 @@ function renderLeftDrawer() {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'visual-tile';
+        btn.draggable = true;
+        btn.title = 'Click to add at playhead, or drag onto timeline / stage';
         btn.innerHTML = `<div class="visual-tile-box" style="font-weight:700;color:${preset.color};">${preset.label}</div><span class="visual-tile-label">${preset.label}</span>`;
+        btn.addEventListener('dragstart', (ev) => ev.dataTransfer.setData('text/ramu-text-preset', JSON.stringify(preset)));
         btn.addEventListener('click', () => addTextClip(preset));
         grid.appendChild(btn);
       }
@@ -1423,16 +1587,20 @@ function renderLeftDrawer() {
     const gAnim = document.createElement('div');
     gAnim.className = 'tile-grid-2';
     ANIMATED_TEXT_TEMPLATES.forEach((tpl) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'visual-tile';
-      btn.innerHTML = `<div class="visual-tile-box" style="font-weight:700;">${tpl.label}</div><span class="visual-tile-label">Vector / Rich Text</span>`;
-      btn.addEventListener('click', () => addTextClip({
+      const preset = {
         id: tpl.id, label: tpl.label, content: tpl.text, fontSize: tpl.style === 'topBanner' ? 38 : 50,
         color: '#ffffff', bgEnabled: true, bgColor: tpl.style === 'topBanner' ? '#974cff' : '#14141d',
         y: tpl.style === 'lowerThird' ? 34 : tpl.style === 'topBanner' ? -36 : 0, stylePreset: tpl.style,
         animIn: 'popIn', animOut: 'fadeOut',
-      }));
+      };
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'visual-tile';
+      btn.draggable = true;
+      btn.title = 'Click to add at playhead, or drag onto timeline / stage';
+      btn.innerHTML = `<div class="visual-tile-box" style="font-weight:700;">${tpl.label}</div><span class="visual-tile-label">Vector / Rich Text</span>`;
+      btn.addEventListener('dragstart', (ev) => ev.dataTransfer.setData('text/ramu-text-preset', JSON.stringify(preset)));
+      btn.addEventListener('click', () => addTextClip(preset));
       gAnim.appendChild(btn);
     });
     body.append(hAnim, gAnim);
@@ -1488,7 +1656,8 @@ function buildRangeControl({ label, min, max, step = 1, value, unit = '', onInpu
 
 function renderRightRailAndDrawer() {
   const clip = getSelectedClip();
-  const tabs = clip?.text || clip?.track === 'text'
+  const isTextClip = Boolean(clip?.text || clip?.track?.startsWith('text'));
+  const tabs = isTextClip
     ? [
         { id: 'captions', label: 'Captions', icon: 'CC' },
         { id: 'text', label: 'Text', icon: 'T' },
@@ -1574,7 +1743,7 @@ function renderRightRailAndDrawer() {
 
   if (state.activeRightTab === 'animations') {
     const props=state.camera ? cameraProps : ['x','y','z','scale','rotation','opacity'];
-    const ranges={x:[-150,150],y:[-150,150],z:[-100,100],scale:[.05,5],rotation:[-360,360],opacity:[0,1],cameraX:[-150,150],cameraY:[-150,150],cameraZ:[-100,100],cameraPitch:[-180,180],cameraYaw:[-180,180],zoom:[.1,8],roll:[-360,360],focus:[0,30]};
+    const ranges={x:[-200,200],y:[-200,200],z:[-100,100],scale:[.05,5],rotation:[-360,360],opacity:[0,1],cameraX:[-150,150],cameraY:[-150,150],cameraZ:[-100,100],cameraPitch:[-180,180],cameraYaw:[-180,180],zoom:[.1,8],roll:[-360,360],focus:[0,30]};
     for(const p of props){
       const [min,max]=ranges[p];
       body.append(buildRangeControl({label:motionProperties[p][0],min,max,step:motionProperties[p][2],value:+valueAt(clip,p,keyTime(clip)).toFixed(3),
@@ -1907,6 +2076,79 @@ function renderRightRailAndDrawer() {
   }
 
   if (state.activeRightTab === 'speed') {
+    const speedPresets = [0.25, 0.5, 1, 1.5, 2, 3, 4];
+    const presetBox = document.createElement('div');
+    presetBox.className = 'content-group-box';
+    presetBox.innerHTML = `
+      <div class="section-header-row"><span>Speed Presets</span><span class="prop-val" id="speed-span-readout">Clip: ${clip.duration.toFixed(1)}s</span></div>
+      <div class="filter-pills">
+        ${speedPresets.map((sp) => `<button type="button" class="mini-pill-btn${Math.abs((clip.speed ?? 1) - sp) < 0.02 ? ' active' : ''}" data-spd="${sp}">${sp}x</button>`).join('')}
+      </div>
+    `;
+    const maxDur = clip.track.startsWith('text') || clip.mediaType === 'image' || clip.elementData
+      ? Math.max(120, Math.ceil(clip.duration * 2))
+      : Math.max(10, +(((clip.sourceDuration || (clip.duration * (clip.speed ?? 1))) - (clip.trimStart || 0)) / Math.max(0.25, clip.speed ?? 1)).toFixed(1));
+    const durCtrl = buildRangeControl({
+      label: 'Duration',
+      min: 0.2,
+      max: Math.max(maxDur, Number(clip.duration.toFixed(1))),
+      step: 0.1,
+      value: Number(clip.duration.toFixed(1)),
+      unit: 's',
+      onChangeCommit: commitHistory,
+      onInput: (v) => {
+        const clamped = Math.max(0.2, Math.min(maxDur, v));
+        clip.duration = clamped;
+        const readout = presetBox.querySelector('#speed-span-readout');
+        if (readout) readout.textContent = `Clip: ${clip.duration.toFixed(1)}s`;
+        onUpdate();
+      },
+    });
+    const durInput = durCtrl.querySelector('input');
+    const durVal = durCtrl.querySelector('.prop-val');
+
+    const syncSpeedReadouts = () => {
+      const nextMax = clip.track.startsWith('text') || clip.mediaType === 'image' || clip.elementData
+        ? Math.max(120, Math.ceil(clip.duration * 2))
+        : Math.max(10, +(((clip.sourceDuration || (clip.duration * (clip.speed ?? 1))) - (clip.trimStart || 0)) / Math.max(0.25, clip.speed ?? 1)).toFixed(1));
+      durInput.max = String(Math.max(nextMax, Number(clip.duration.toFixed(1))));
+      durInput.value = String(Number(clip.duration.toFixed(1)));
+      durVal.textContent = `${Number(clip.duration.toFixed(1))}s`;
+      const readout = presetBox.querySelector('#speed-span-readout');
+      if (readout) readout.textContent = `Clip: ${clip.duration.toFixed(1)}s`;
+      presetBox.querySelectorAll('[data-spd]').forEach((b) => {
+        b.classList.toggle('active', Math.abs((clip.speed ?? 1) - Number(b.dataset.spd)) < 0.02);
+      });
+    };
+
+    presetBox.querySelectorAll('[data-spd]').forEach((b) => {
+      b.addEventListener('click', () => {
+        commitHistory();
+        applyClipSpeed(clip, Number(b.dataset.spd));
+        syncSpeedReadouts();
+        onUpdate();
+      });
+    });
+
+    let dragBaseSpan = null;
+    const speedCtrl = buildRangeControl({
+      label: 'Speed',
+      min: 0.25,
+      max: 4,
+      step: 0.05,
+      value: Number((clip.speed ?? 1).toFixed(2)),
+      unit: 'x',
+      onChangeCommit: commitHistory,
+      onInput: (v) => {
+        applyClipSpeed(clip, v, dragBaseSpan);
+        syncSpeedReadouts();
+        onUpdate();
+      },
+    });
+    speedCtrl.querySelector('input').addEventListener('pointerdown', () => {
+      dragBaseSpan = clip.duration * (clip.speed ?? 1);
+    });
+
     const rampBox = document.createElement('div');
     rampBox.className = 'content-group-box';
     rampBox.innerHTML = `
@@ -1926,23 +2168,20 @@ function renderRightRailAndDrawer() {
         onUpdate();
       });
     });
-    body.append(
-      buildRangeControl({ label: 'Speed', min: 0.25, max: 4, step: 0.25, value: clip.speed ?? 1, unit: 'x', onChangeCommit: commitHistory, onInput: (v) => { clip.speed = v; onUpdate(); } }),
-      buildRangeControl({ label: 'Duration', min: 0.5, max: 60, step: 0.5, value: Number(clip.duration.toFixed(1)), unit: 's', onChangeCommit: commitHistory, onInput: (v) => { clip.duration = v; onUpdate(); } }),
-      rampBox,
-    );
+    body.append(presetBox, speedCtrl, durCtrl, rampBox);
     return;
   }
 
-  if (state.activeRightTab === 'text' && clip.track.startsWith('text')) {
+  if (state.activeRightTab === 'text' && isTextClip) {
+    if (!clip.text) clip.text = { content: clip.label || 'Text', fontSize: 48, color: '#ffffff' };
     const t = clip.text;
     const textWrap = document.createElement('div');
     textWrap.className = 'prop-group';
     textWrap.innerHTML = `
-      <span class="prop-label">Primary Text</span>
-      <textarea class="textarea-field" rows="3" id="prop-text-content"></textarea>
+      <span class="prop-label">Primary Text (multi-line · or double-click stage)</span>
+      <textarea class="textarea-field" rows="4" id="prop-text-content" placeholder="Type lines here..."></textarea>
       <span class="prop-label">Secondary / Subtitle Text</span>
-      <input class="input-field" id="prop-text-secondary" placeholder="Optional subtitle line...">
+      <textarea class="textarea-field" rows="2" id="prop-text-secondary" placeholder="Optional subtitle lines..."></textarea>
       <span class="prop-label">Font Family</span>
       <select class="select-field" id="prop-text-font">
         <option value='"Segoe UI Variable", "Segoe UI", sans-serif'>Segoe UI Variable</option>
@@ -1960,13 +2199,17 @@ function renderRightRailAndDrawer() {
       </div>
     `;
     const area = textWrap.querySelector('#prop-text-content');
-    area.value = t.content || '';
-    area.addEventListener('input', () => { t.content = area.value; onUpdate(); });
+    area.value = t.content ?? '';
+    area.addEventListener('input', () => {
+      t.content = area.value;
+      clip.label = (area.value.split('\n')[0] || 'Text').slice(0, 32);
+      onUpdate();
+    });
     const secIn = textWrap.querySelector('#prop-text-secondary');
-    secIn.value = t.secondaryText || '';
+    secIn.value = t.secondaryText ?? '';
     secIn.addEventListener('input', () => { t.secondaryText = secIn.value; onUpdate(); });
     const fSel = textWrap.querySelector('#prop-text-font');
-    fSel.value = t.fontFamily;
+    fSel.value = t.fontFamily || '"Segoe UI Variable", "Segoe UI", sans-serif';
     fSel.addEventListener('change', () => { commitHistory(); t.fontFamily = fSel.value; onUpdate(); });
     textWrap.querySelector('#txt-bold').addEventListener('click', () => { commitHistory(); t.fontWeight = t.fontWeight === '800' ? '500' : '800'; renderRightRailAndDrawer(); onUpdate(); });
     textWrap.querySelector('#txt-italic').addEventListener('click', () => { commitHistory(); t.italic = !t.italic; renderRightRailAndDrawer(); onUpdate(); });
@@ -1983,7 +2226,7 @@ function renderRightRailAndDrawer() {
 
     const posWrap = document.createElement('div');
     posWrap.className = 'prop-group';
-    posWrap.innerHTML = `<span class="prop-label">Position</span><div class="pos-grid-3x3"></div>`;
+    posWrap.innerHTML = `<span class="prop-label">Quick Align (or drag freely anywhere, even outside frame)</span><div class="pos-grid-3x3"></div>`;
     const grid = posWrap.querySelector('.pos-grid-3x3');
     const coords = [
       [-28, -32], [0, -32], [28, -32],
@@ -2006,7 +2249,10 @@ function renderRightRailAndDrawer() {
 
     body.append(
       textWrap,
-      buildRangeControl({ label: 'Size', min: 18, max: 140, value: t.fontSize || 48, unit: 'px', onChangeCommit: commitHistory, onInput: (v) => { t.fontSize = v; onUpdate(); } }),
+      buildRangeControl({ label: 'Size', min: 14, max: 180, value: t.fontSize || 48, unit: 'px', onChangeCommit: commitHistory, onInput: (v) => { t.fontSize = v; onUpdate(); } }),
+      buildRangeControl({ label: 'Line Height', min: 0.8, max: 2.2, step: 0.05, value: Number((t.lineHeight || 1.24).toFixed(2)), unit: '×', onChangeCommit: commitHistory, onInput: (v) => { t.lineHeight = v; onUpdate(); } }),
+      buildRangeControl({ label: 'Position X', min: -200, max: 200, step: 1, value: Math.round(valueAt(clip, 'x', keyTime(clip))), unit: '%', onChangeCommit: commitHistory, onInput: (v) => { writeProperty(clip, 'x', v); renderMotionPanel(); onUpdate(); } }),
+      buildRangeControl({ label: 'Position Y', min: -200, max: 200, step: 1, value: Math.round(valueAt(clip, 'y', keyTime(clip))), unit: '%', onChangeCommit: commitHistory, onInput: (v) => { writeProperty(clip, 'y', v); renderMotionPanel(); onUpdate(); } }),
       colorRow,
       posWrap,
     );
@@ -2645,9 +2891,83 @@ function bindEvents() {
   });
 
   dom.btnPlayPause.addEventListener('click', () => setPlaying(!state.isPlaying));
-  $('btn-jump-start').addEventListener('click', () => { setPlaying(false); seekTo(0); });
-  $('btn-step-back').addEventListener('click', () => seekTo(state.currentTime - 5));
-  $('btn-step-forward').addEventListener('click', () => seekTo(state.currentTime + 5));
+  $('btn-jump-start').addEventListener('click', () => { setPlaying(false); seekTo(0, { autoScroll: true }); });
+  $('btn-step-back').addEventListener('click', () => seekTo(state.currentTime - 5, { autoScroll: true }));
+  $('btn-step-forward').addEventListener('click', () => seekTo(state.currentTime + 5, { autoScroll: true }));
+
+  dom.stageCanvas.addEventListener('pointerdown', (ev) => {
+    const rect = dom.stageViewport.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const clickX = ((ev.clientX - rect.left) / rect.width) * 100;
+    const clickY = ((ev.clientY - rect.top) / rect.height) * 100;
+    const t = state.currentTime;
+    const trackOrder = state.project.trackOrder || ['text', 'overlay', 'video', 'audio'];
+    let hit = null;
+    for (const trackId of trackOrder) {
+      if (trackId.startsWith('audio') || state.project.tracks?.[trackId]?.hidden) continue;
+      const clips = state.project.clips.filter((c) => c.track === trackId && t >= c.start && t < c.start + c.duration);
+      for (let i = clips.length - 1; i >= 0; i -= 1) {
+        const c = clips[i];
+        const m = computeStageBoxMetrics(c, false);
+        const boxCenterX = m.cx + m.alignOffsetX;
+        const dx = clickX - boxCenterX;
+        const dy = clickY - m.cy;
+        const rad = (-m.rotation * Math.PI) / 180;
+        const lx = dx * Math.cos(rad) - dy * Math.sin(rad);
+        const ly = dx * Math.sin(rad) + dy * Math.cos(rad);
+        if (Math.abs(lx) <= m.wPct / 2 + 3 && Math.abs(ly) <= m.hPct / 2 + 3) {
+          hit = c;
+          break;
+        }
+      }
+      if (hit) break;
+    }
+    if (hit) {
+      choose(hit);
+      if (hit.text || hit.track.startsWith('text')) state.activeRightTab = 'text';
+      renderLeftDrawer();
+      renderRightRailAndDrawer();
+      renderStageAndTime();
+    }
+  });
+
+  dom.stageViewport.addEventListener('dragover', (ev) => {
+    const types = Array.from(ev.dataTransfer?.types || []);
+    if (types.includes('text/ramu-text-preset') || types.includes('text/ramu-asset-id')) {
+      ev.preventDefault();
+      ev.dataTransfer.dropEffect = 'copy';
+    }
+  });
+  dom.stageViewport.addEventListener('drop', (ev) => {
+    const rect = dom.stageViewport.getBoundingClientRect();
+    const dropX = rect.width ? ((ev.clientX - rect.left) / rect.width) * 100 - 50 : 0;
+    const dropY = rect.height ? ((ev.clientY - rect.top) / rect.height) * 100 - 50 : 0;
+    const textJson = ev.dataTransfer?.getData('text/ramu-text-preset');
+    if (textJson) {
+      ev.preventDefault();
+      try {
+        const preset = JSON.parse(textJson);
+        addTextClip(preset, { x: +dropX.toFixed(1), y: +dropY.toFixed(1) });
+      } catch {}
+      return;
+    }
+    const assetId = ev.dataTransfer?.getData('text/ramu-asset-id');
+    if (assetId) {
+      const asset = state.project.mediaLibrary.find((a) => a.id === assetId);
+      if (!asset) return;
+      ev.preventDefault();
+      commitHistory();
+      const track = asset.type === 'audio' ? 'audio' : (state.project.clips.some((c) => c.track === 'video') ? 'overlay' : 'video');
+      const clip = createClipFromAsset(asset, track, state.currentTime);
+      if (track !== 'audio') {
+        clip.x = +dropX.toFixed(1);
+        clip.y = +dropY.toFixed(1);
+      }
+      insertClip(clip);
+      if (!state.activeRightTab) state.activeRightTab = track === 'audio' ? 'audio' : 'colors';
+      finishEdit();
+    }
+  });
   $('btn-loop-toggle').addEventListener('click', (e) => {
     state.loopPlayback = !state.loopPlayback;
     e.currentTarget.classList.toggle('active', state.loopPlayback);
@@ -2774,10 +3094,10 @@ function bindEvents() {
     } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'd') {
       ev.preventDefault();
       duplicateSelectedClip();
-    } else if (ev.key === 'ArrowLeft') seekTo(state.currentTime - 1);
-    else if (ev.key === 'ArrowRight') seekTo(state.currentTime + 1);
-    else if (ev.key === 'Home') { setPlaying(false); seekTo(0); }
-    else if (ev.key === 'End') { setPlaying(false); seekTo(getContentDuration()); }
+    } else if (ev.key === 'ArrowLeft') seekTo(state.currentTime - 1, { autoScroll: true });
+    else if (ev.key === 'ArrowRight') seekTo(state.currentTime + 1, { autoScroll: true });
+    else if (ev.key === 'Home') { setPlaying(false); seekTo(0, { autoScroll: true }); }
+    else if (ev.key === 'End') { setPlaying(false); seekTo(getContentDuration(), { autoScroll: true }); }
     else if (ev.key === '?') openShortcutsModal();
   });
 }
@@ -2858,6 +3178,13 @@ async function initApp() {
         validTrack = addTimelineTrack(kind, insertBeforeTrackId, { recordHistory: false, refresh: false });
       }
       addAssetToTimeline(asset, validTrack, dropTime, !creatingTrack);
+    },
+    onDropTextPreset: (preset, track, dropTime, insertBeforeTrackId) => {
+      let validTrack = track.startsWith('text') || track.startsWith('overlay') ? track : 'text';
+      if (insertBeforeTrackId) {
+        validTrack = addTimelineTrack('text', insertBeforeTrackId, { recordHistory: false, refresh: false });
+      }
+      addTextClip(preset, { track: validTrack, start: dropTime });
     },
     onCreateTrack: (kind, beforeTrackId) =>
       addTimelineTrack(kind, beforeTrackId, { recordHistory: false, refresh: false }),
