@@ -629,7 +629,7 @@ function setPlaying(nextPlaying) {
       if (!state.isPlaying) return;
       const dt = Math.min(0.1, (ts - lastFrameTs) / 1000);
       lastFrameTs = ts;
-      state.currentTime += dt;
+      state.currentTime = stageRenderer.advancePlaybackTime(state.project, state.currentTime, dt);
       const target = getSelectedClip();
       const end = motionRecorder.active && target
         ? Math.max(getContentDuration(), startOf(target) + target.duration)

@@ -289,8 +289,35 @@ export class StageRenderer {
     this.getState = getState;
     this.onNeedsRender = onNeedsRender;
     this.pendingRenderFrame = null;
+    this.mediaHost = null;
     this.trailMap = new Map();
     this.clipMediaCache = new Map(); // clipId -> { assetId, srcUrl, el, ... }
+  }
+
+  ensureMediaHost() {
+    if (this.mediaHost && this.mediaHost.isConnected) return this.mediaHost;
+    const parent = this.canvas?.parentElement || document.body;
+    if (!parent) return null;
+    const existing = parent.querySelector?.('#stage-media-host');
+    if (existing) {
+      this.mediaHost = existing;
+      return existing;
+    }
+    const host = document.createElement('div');
+    host.id = 'stage-media-host';
+    host.setAttribute('aria-hidden', 'true');
+    host.style.cssText = 'position:absolute;left:0;top:0;width:2px;height:2px;opacity:0.001;pointer-events:none;overflow:hidden;z-index:0;';
+    parent.prepend(host);
+    this.mediaHost = host;
+    return host;
+  }
+
+  mountMediaElement(el) {
+    if (!el || el.isConnected) return;
+    const host = this.ensureMediaHost();
+    if (!host) return;
+    el.style.cssText = 'width:2px;height:2px;display:block;';
+    host.appendChild(el);
   }
 
   scheduleMediaRedraw() {
@@ -337,6 +364,7 @@ export class StageRenderer {
       if (entry?.playingPending && el.paused && el.readyState >= 1) {
         el.play().catch((err) => {
           if (err?.name === 'NotAllowedError') {
+            entry.forceMuted = true;
             el.muted = true;
             el.play().catch(() => {});
           }
@@ -349,11 +377,12 @@ export class StageRenderer {
     el.addEventListener('loadeddata', onFrameReady);
     el.addEventListener('canplay', onFrameReady);
     el.addEventListener('seeked', onFrameReady);
-    el.addEventListener('error', () => {
+      el.addEventListener('error', () => {
       const entry = el.__ramuCacheEntry;
       if (entry && el !== asset.element && asset.element && !asset.element.error) {
         entry.el = asset.element;
         asset.element.__ramuCacheEntry = entry;
+        this.mountMediaElement(asset.element);
         this.attachElementListeners(entry, asset.element, asset);
         audioEngine.disconnectClip(entry.clipId);
         audioEngine.connectElement(entry.clipId, asset.element);
@@ -371,6 +400,7 @@ export class StageRenderer {
     if (cached && cached.el?.error && cached.el !== asset.element && !asset.element.error) {
       cached.el = asset.element;
       asset.element.__ramuCacheEntry = cached;
+      this.mountMediaElement(asset.element);
       this.attachElementListeners(cached, asset.element, asset);
       audioEngine.disconnectClip(clip.id);
       audioEngine.connectElement(clip.id, asset.element);
@@ -381,12 +411,22 @@ export class StageRenderer {
         audioEngine.disconnectClip(clip.id);
       }
 
+      // Reuse asset.element if no other active/cached clip currently needs it
+      let ownerToReclaim = null;
       let elementInUse = false;
       for (const [otherId, entry] of this.clipMediaCache.entries()) {
         if (otherId !== clip.id && entry.el === asset.element) {
-          elementInUse = true;
-          break;
+          if (entry.el.paused && !entry.playingPending) {
+            ownerToReclaim = otherId;
+          } else {
+            elementInUse = true;
+            break;
+          }
         }
+      }
+      if (!elementInUse && ownerToReclaim) {
+        audioEngine.disconnectClip(ownerToReclaim);
+        this.clipMediaCache.delete(ownerToReclaim);
       }
 
       let el;
@@ -411,14 +451,19 @@ export class StageRenderer {
         pendingSeekTime: null,
         lastSeekTarget: null,
         lastSeekStartedAt: 0,
+        stalledSince: 0,
         posterCanvas: null,
         posterCtx: null,
         playingPending: false,
+        forceMuted: false,
       };
       el.__ramuCacheEntry = cached;
       this.clipMediaCache.set(clip.id, cached);
+      this.mountMediaElement(el);
       this.attachElementListeners(cached, el, asset);
       audioEngine.connectElement(clip.id, el);
+    } else {
+      this.mountMediaElement(cached.el);
     }
     return cached.el;
   }
@@ -756,17 +801,73 @@ export class StageRenderer {
     ctx.restore();
   }
 
+  flattenActiveClips(clips, clock, muted = false, gain = 1, rootTime = clock, isCompoundChild = false, tracks = {}) {
+    return clips.flatMap((c) => {
+      if (clock < c.start || clock >= c.start + c.duration) return [];
+      const silent = muted || c.muted || c.sourceTrackMeta?.muted;
+      if (c.children) {
+        return this.flattenActiveClips(
+          c.children,
+          clock - c.start + (c.trimStart || 0),
+          silent || tracks[c.track]?.muted,
+          gain * valueAt(c, 'volume', motionTime(c, clock)),
+          rootTime,
+          true,
+          tracks,
+        );
+      }
+      return [{ ...c, start: rootTime - (clock - c.start), muted: silent, parentGain: gain, isCompoundChild }];
+    });
+  }
+
+  advancePlaybackTime(project, currentTime, dt) {
+    if (!project) return currentTime + dt;
+    const assetMap = new Map((project.mediaLibrary || []).map((a) => [a.id, a]));
+    const active = this.flattenActiveClips(project.clips || [], currentTime, false, 1, currentTime, false, project.tracks || {});
+    let primaryMediaTime = null;
+    const now = performance.now();
+
+    for (const clip of active) {
+      if (!clip.assetId) continue;
+      const asset = assetMap.get(clip.assetId);
+      if (!asset || (asset.type !== 'video' && asset.type !== 'audio')) continue;
+      const cached = this.clipMediaCache.get(clip.id);
+      const el = cached?.el;
+      if (!el || el.error) continue;
+      if (getEffectStack(clip).includes('frameFreeze')) continue;
+
+      if (el.seeking || el.readyState < 2) {
+        if (!cached.stalledSince) cached.stalledSince = now;
+        if (asset.type === 'video' && now - cached.stalledSince < 2500) {
+          return currentTime;
+        }
+        continue;
+      }
+      cached.stalledSince = 0;
+
+      if (
+        primaryMediaTime === null
+        && asset.type === 'video'
+        && !clip.isCompoundChild
+        && !clip.speedRamp?.enabled
+        && !el.paused
+        && Number.isFinite(el.currentTime)
+      ) {
+        const mediaTime = clip.start + (el.currentTime - (clip.trimStart || 0)) / (clip.speed ?? 1);
+        if (mediaTime >= currentTime - 0.05 && mediaTime <= currentTime + 0.25 && mediaTime < clip.start + clip.duration) {
+          primaryMediaTime = mediaTime;
+        }
+      }
+    }
+
+    return primaryMediaTime !== null ? primaryMediaTime : currentTime + dt;
+  }
+
   syncMediaElements(project, time, isPlaying, previewMuted) {
     const assetMap = new Map(project.mediaLibrary.map((a) => [a.id, a]));
     const activeIds = new Set();
 
-    const flatten = (clips, clock, muted, gain = 1) => clips.flatMap(c => {
-      if (clock < c.start || clock >= c.start + c.duration) return [];
-      const silent = muted || c.muted || c.sourceTrackMeta?.muted;
-      if (c.children) return flatten(c.children, clock - c.start + (c.trimStart || 0), silent || project.tracks[c.track]?.muted,gain * valueAt(c,'volume',motionTime(c,clock)));
-      return [{...c, start:time - (clock - c.start), muted:silent, parentGain:gain}];
-    });
-    for (const clip of flatten(project.clips, time, false)) {
+    for (const clip of this.flattenActiveClips(project.clips, time, false, 1, time, false, project.tracks || {})) {
       if (!clip.assetId) continue;
       const asset = assetMap.get(clip.assetId);
       if (!asset || (asset.type !== 'video' && asset.type !== 'audio')) continue;
@@ -780,6 +881,7 @@ export class StageRenderer {
       }
       activeIds.add(clip.id);
 
+      const cached = this.clipMediaCache.get(clip.id);
       const trackMuted = project.tracks?.[clip.track]?.muted;
       const shouldMute = previewMuted || trackMuted || !!clip.muted || !isPlaying;
       const { alpha, localTime } = computeClipEnvelope(clip, time);
@@ -788,11 +890,11 @@ export class StageRenderer {
 
       // Keep HTMLMediaElement audible only if Web Audio DSP isn't capturing it, otherwise route through audioEngine
       if (audioEngine.nodes.has(clip.id)) {
-        el.muted = false;
+        el.muted = Boolean(cached?.forceMuted);
         el.volume = 1;
-        audioEngine.applyClipDsp(clip, effectiveGain, shouldMute);
+        audioEngine.applyClipDsp(clip, effectiveGain, shouldMute || Boolean(cached?.forceMuted));
       } else {
-        el.muted = shouldMute;
+        el.muted = shouldMute || Boolean(cached?.forceMuted);
         el.volume = Math.min(1, effectiveGain);
       }
 
@@ -802,7 +904,6 @@ export class StageRenderer {
       const speed = evaluateSpeedRamp(clip, localTime) * pitchRatio;
       if (Math.abs(el.playbackRate - speed) > 0.02) el.playbackRate = Math.max(0.25, Math.min(4, speed));
 
-      const cached = this.clipMediaCache.get(clip.id);
       const targetMediaTime = (clip.trimStart || 0) + localTime * (clip.speed ?? 1);
       const maxDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : (asset.duration || targetMediaTime);
       const clampedTarget = Number.isFinite(targetMediaTime)
@@ -819,7 +920,7 @@ export class StageRenderer {
         const alreadyTargeting = cached
           && cached.lastSeekTarget !== null
           && Math.abs(cached.lastSeekTarget - target) < 0.02;
-        if (el.seeking && cached && Math.abs((cached.lastSeekTarget ?? target) - target) < 1.0 && (performance.now() - cached.lastSeekStartedAt) < 1200) {
+        if (el.seeking && cached && Math.abs((cached.lastSeekTarget ?? target) - target) < 1.5 && (performance.now() - cached.lastSeekStartedAt) < 3000) {
           return;
         }
         if (!isPlaying && !el.seeking && alreadyTargeting && drift < 0.12) {
@@ -835,7 +936,7 @@ export class StageRenderer {
       };
 
       if (getEffectStack(clip).includes('frameFreeze')) {
-        if (cached) cached.playingPending = false;
+        if (cached) { cached.playingPending = false; cached.forceMuted = false; }
         if (!el.paused) el.pause();
         if (drift > 0.04) seekElement(clampedTarget);
         continue;
@@ -847,13 +948,14 @@ export class StageRenderer {
         if (el.paused && el.readyState >= 1) {
           el.play().catch((err) => {
             if (err?.name === 'NotAllowedError') {
+              if (cached) cached.forceMuted = true;
               el.muted = true;
               el.play().catch(() => {});
             }
           });
         }
       } else {
-        if (cached) cached.playingPending = false;
+        if (cached) { cached.playingPending = false; cached.forceMuted = false; cached.stalledSince = 0; }
         if (!el.paused) el.pause();
         if (drift > 0.04) seekElement(clampedTarget);
       }
@@ -872,10 +974,15 @@ export class StageRenderer {
     for (const [clipId, cached] of this.clipMediaCache.entries()) {
       if (!activeIds.has(clipId)) {
         cached.playingPending = false;
+        cached.forceMuted = false;
+        cached.stalledSince = 0;
         if (cached.el && !cached.el.paused) cached.el.pause();
       }
       if (!knownClipIds.has(clipId)) {
-        if (cached.el) cached.el.__ramuCacheEntry = null;
+        if (cached.el) {
+          cached.el.__ramuCacheEntry = null;
+          if (cached.el.parentNode === this.mediaHost) cached.el.remove();
+        }
         audioEngine.disconnectClip(clipId);
         this.clipMediaCache.delete(clipId);
       }
