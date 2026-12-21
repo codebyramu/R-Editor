@@ -31,10 +31,8 @@ import {
   FILTERS,
   renderCatalogThumbnail,
 } from './effects-catalog.js';
-import {
-  StageRenderer,
-  TRANSITION_PRESETS,
-} from './stage-renderer.js';
+import { StageRenderer, TRANSITION_PRESETS } from './stage-renderer.js';
+import { audioEngine } from './audio-engine.js';
 import { TimelineController, formatTimecode } from './timeline.js';
 import { exportTimelineToWebm, pickSupportedWebmMime } from './export-engine.js';
 import { collectDiagnostics } from './diagnostics.js';
@@ -619,6 +617,7 @@ function setPlaying(nextPlaying) {
   dom.btnPlayPause.setAttribute('aria-label', nextPlaying ? 'Pause' : 'Play');
 
   if (nextPlaying) {
+    audioEngine.ensureContext();
     const contentEnd = getContentDuration();
     if (contentEnd > 0 && state.currentTime >= contentEnd - 0.03)
       state.currentTime = startOf(workspaceRoot());
@@ -2819,7 +2818,9 @@ async function initApp() {
     state.project = createEmptyProject('Untitled video', '16:9');
   }
 
-  stageRenderer = new StageRenderer(dom.stageCanvas, () => state);
+  stageRenderer = new StageRenderer(dom.stageCanvas, () => state, () => {
+    if (!state.isPlaying) renderStageAndTime();
+  });
   timeline = new TimelineController({
     scrollEl: $('timeline-scroll'),
     wrapEl: $('timeline-canvas-wrap'),

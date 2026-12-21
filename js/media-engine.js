@@ -118,31 +118,45 @@ export function hydrateMediaAsset(assetMeta, blob) {
     video.muted = true;
     video.playsInline = true;
     let settled = false;
+    let metaWidth = 0;
+    let metaHeight = 0;
+    let metaDuration = 0;
     const finish = (thumb) => {
       if (settled) return;
       settled = true;
-      const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : (assetMeta.duration || 5);
+      const rawDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : metaDuration;
+      const dur = rawDur > 0 ? rawDur : (assetMeta.duration || 5);
       const t = thumb || createThumbSvg(assetMeta.name, '#546bff', '#273ac1');
       resolve({
         ...base,
         element: video,
-        width: video.videoWidth || 1280,
-        height: video.videoHeight || 720,
+        width: video.videoWidth || metaWidth || 1280,
+        height: video.videoHeight || metaHeight || 720,
         duration: dur,
         thumbnailUrl: t,
         filmstrip: [t],
       });
     };
+    video.onloadedmetadata = () => {
+      if (Number.isFinite(video.duration) && video.duration > 0) metaDuration = video.duration;
+      if (video.videoWidth > 0) metaWidth = video.videoWidth;
+      if (video.videoHeight > 0) metaHeight = video.videoHeight;
+    };
     video.onloadeddata = () => {
+      const target = Math.min(0.25, (video.duration || 1) / 4);
+      if (target <= 0.01 || Math.abs((video.currentTime || 0) - target) <= 0.01) {
+        finish(captureVideoFrame(video));
+        return;
+      }
       try {
-        video.currentTime = Math.min(0.25, (video.duration || 1) / 4);
+        video.currentTime = target;
       } catch {
         finish(captureVideoFrame(video));
       }
     };
     video.onseeked = () => finish(captureVideoFrame(video));
     video.onerror = () => finish(null);
-    setTimeout(() => finish(null), 2500);
+    setTimeout(() => finish(video.readyState >= 2 ? captureVideoFrame(video) : null), 8000);
     video.src = url;
   });
 }

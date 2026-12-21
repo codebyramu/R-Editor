@@ -283,27 +283,103 @@ function computeClipEnvelope(clip, time) {
 }
 
 export class StageRenderer {
-  constructor(canvas, getState) {
+  constructor(canvas, getState, onNeedsRender = null) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.getState = getState;
+    this.onNeedsRender = onNeedsRender;
+    this.pendingRenderFrame = null;
     this.trailMap = new Map();
-    this.clipMediaCache = new Map(); // clipId -> { assetId, el }
+    this.clipMediaCache = new Map(); // clipId -> { assetId, srcUrl, el, ... }
+  }
+
+  scheduleMediaRedraw() {
+    if (!this.onNeedsRender || this.pendingRenderFrame !== null) return;
+    this.pendingRenderFrame = requestAnimationFrame(() => {
+      this.pendingRenderFrame = null;
+      this.onNeedsRender?.();
+    });
+  }
+
+  capturePosterFrame(cached, el) {
+    if (!cached || !el || el.readyState < 2 || !el.videoWidth || !el.videoHeight) return;
+    if (!cached.posterCanvas) {
+      cached.posterCanvas = document.createElement('canvas');
+      cached.posterCtx = cached.posterCanvas.getContext('2d');
+    }
+    if (cached.posterCanvas.width !== el.videoWidth || cached.posterCanvas.height !== el.videoHeight) {
+      cached.posterCanvas.width = el.videoWidth;
+      cached.posterCanvas.height = el.videoHeight;
+    }
+    try {
+      cached.posterCtx.drawImage(el, 0, 0, el.videoWidth, el.videoHeight);
+    } catch {}
   }
 
   getPlayableElement(clip, asset) {
     if (!asset?.element) return null;
     if (asset.type !== 'video' && asset.type !== 'audio') return asset.element;
+    const srcUrl = asset.objectUrl || asset.element.currentSrc || asset.element.src;
     // Key by clipId so detached audio & video referencing the same assetId never fight over currentTime/mute
     let cached = this.clipMediaCache.get(clip.id);
-    if (!cached || cached.assetId !== asset.id) {
-      const cloned = asset.element.cloneNode(true);
-      cloned.preload = 'auto';
-      cloned.crossOrigin = 'anonymous';
-      cloned.playsInline = true;
-      cached = { assetId: asset.id, el: cloned };
+    if (!cached || cached.assetId !== asset.id || cached.srcUrl !== srcUrl) {
+      if (cached?.el) {
+        try { cached.el.pause(); } catch {}
+        audioEngine.disconnectClip(clip.id);
+      }
+      const el = document.createElement(asset.type === 'audio' ? 'audio' : 'video');
+      el.preload = 'auto';
+      if (asset.type === 'video') el.playsInline = true;
+      if (asset.element.crossOrigin) el.crossOrigin = asset.element.crossOrigin;
+      cached = {
+        assetId: asset.id,
+        srcUrl,
+        el,
+        pendingSeekTime: null,
+        lastSeekTarget: null,
+        lastSeekStartedAt: 0,
+        posterCanvas: null,
+        posterCtx: null,
+        playingPending: false,
+      };
       this.clipMediaCache.set(clip.id, cached);
-      audioEngine.connectElement(clip.id, cloned);
+
+      const applyPendingSeek = () => {
+        if (cached.pendingSeekTime === null || el.readyState < 1) return;
+        const maxDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : (asset.duration || cached.pendingSeekTime);
+        const target = Math.max(0, Math.min(maxDur, cached.pendingSeekTime));
+        cached.pendingSeekTime = null;
+        cached.lastSeekTarget = target;
+        cached.lastSeekStartedAt = performance.now();
+        try { el.currentTime = target; } catch {}
+      };
+
+      el.addEventListener('loadedmetadata', () => {
+        applyPendingSeek();
+      });
+
+      const onFrameReady = () => {
+        applyPendingSeek();
+        if (cached.playingPending && el.paused && el.readyState >= 1) {
+          el.play().catch((err) => {
+            if (err?.name === 'NotAllowedError') {
+              el.muted = true;
+              el.play().catch(() => {});
+            }
+          });
+        }
+        if (el.readyState >= 2) this.scheduleMediaRedraw();
+      };
+
+      el.addEventListener('loadeddata', onFrameReady);
+      el.addEventListener('canplay', onFrameReady);
+      el.addEventListener('seeked', onFrameReady);
+
+      if (srcUrl) {
+        el.src = srcUrl;
+        el.load();
+      }
+      audioEngine.connectElement(clip.id, el);
     }
     return cached.el;
   }
@@ -444,8 +520,19 @@ export class StageRenderer {
     }
     const el = asset?.type === 'video' ? this.getPlayableElement(clip, asset) : asset?.element;
     if (!el) return;
-    const srcW = asset.width || el.videoWidth || el.naturalWidth || width;
-    const srcH = asset.height || el.videoHeight || el.naturalHeight || height;
+    let drawableEl = el;
+    if (asset?.type === 'video' && el.readyState < 2) {
+      const cached = this.clipMediaCache.get(clip.id);
+      if (cached?.posterCanvas && cached.posterCanvas.width > 0) {
+        drawableEl = cached.posterCanvas;
+      } else if (asset.element && asset.element !== el && asset.element.readyState >= 2) {
+        drawableEl = asset.element;
+      } else {
+        return;
+      }
+    }
+    const srcW = asset.width || el.videoWidth || el.naturalWidth || drawableEl.width || width;
+    const srcH = asset.height || el.videoHeight || el.naturalHeight || drawableEl.height || height;
     if (!srcW || !srcH) return;
 
     const env = computeClipEnvelope(clip, time);
@@ -464,7 +551,7 @@ export class StageRenderer {
     const rad = ((kfRot + env.rotBoost) * Math.PI) / 180;
 
     const needsTrail = getEffectStack(clip).some((id) => ['motionTrail', 'ghosting', 'echo', 'timeEcho'].includes(id));
-    const trailFrames = needsTrail ? this.captureTrailFrame(clip.id, el) : null;
+    const trailFrames = needsTrail ? this.captureTrailFrame(clip.id, drawableEl) : null;
 
     ctx.save();
     if (env.clipMode) applyTransitionClip(ctx, env.clipMode, width, height);
@@ -482,7 +569,7 @@ export class StageRenderer {
     applyCrop(ctx,clip.crop,drawW,drawH);
     drawStyledVisual({
       ctx,
-      sourceEl: el,
+      sourceEl: drawableEl,
       clip,
       localTime: env.localTime,
       drawW,
@@ -676,34 +763,81 @@ export class StageRenderer {
       const speed = evaluateSpeedRamp(clip, localTime) * pitchRatio;
       if (Math.abs(el.playbackRate - speed) > 0.02) el.playbackRate = Math.max(0.25, Math.min(4, speed));
 
+      const cached = this.clipMediaCache.get(clip.id);
       const targetMediaTime = (clip.trimStart || 0) + localTime * (clip.speed ?? 1);
-      const drift = Math.abs((el.currentTime || 0) - targetMediaTime);
+      const maxDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : (asset.duration || targetMediaTime);
+      const clampedTarget = Number.isFinite(targetMediaTime)
+        ? Math.max(0, Math.min(maxDur, targetMediaTime))
+        : 0;
+      const drift = Math.abs((el.currentTime || 0) - clampedTarget);
+
+      const seekElement = (target) => {
+        if (!Number.isFinite(target)) return;
+        if (el.readyState < 1) {
+          if (cached) cached.pendingSeekTime = target;
+          return;
+        }
+        const alreadyTargeting = cached
+          && cached.lastSeekTarget !== null
+          && Math.abs(cached.lastSeekTarget - target) < 0.02;
+        if (el.seeking && cached && Math.abs((cached.lastSeekTarget ?? target) - target) < 1.0 && (performance.now() - cached.lastSeekStartedAt) < 1200) {
+          return;
+        }
+        if (!isPlaying && !el.seeking && alreadyTargeting && drift < 0.12) {
+          return;
+        }
+        if (asset.type === 'video') this.capturePosterFrame(cached, el);
+        if (cached) {
+          cached.pendingSeekTime = null;
+          cached.lastSeekTarget = target;
+          cached.lastSeekStartedAt = performance.now();
+        }
+        try { el.currentTime = target; } catch {}
+      };
 
       if (getEffectStack(clip).includes('frameFreeze')) {
+        if (cached) cached.playingPending = false;
         if (!el.paused) el.pause();
-        if (drift > 0.04 && Number.isFinite(targetMediaTime)) {
-          try { el.currentTime = Math.max(0, Math.min(asset.duration || targetMediaTime, targetMediaTime)); } catch {}
-        }
+        if (drift > 0.04) seekElement(clampedTarget);
         continue;
       }
 
       if (isPlaying) {
-        if (drift > 0.28 && Number.isFinite(targetMediaTime)) {
-          try { el.currentTime = Math.max(0, Math.min(asset.duration || targetMediaTime, targetMediaTime)); } catch {}
+        if (cached) cached.playingPending = true;
+        if (drift > 0.28) seekElement(clampedTarget);
+        if (el.paused && el.readyState >= 1) {
+          el.play().catch((err) => {
+            if (err?.name === 'NotAllowedError') {
+              el.muted = true;
+              el.play().catch(() => {});
+            }
+          });
         }
-        if (el.paused) el.play().catch(() => {});
       } else {
+        if (cached) cached.playingPending = false;
         if (!el.paused) el.pause();
-        if (drift > 0.04 && Number.isFinite(targetMediaTime)) {
-          try { el.currentTime = Math.max(0, Math.min(asset.duration || targetMediaTime, targetMediaTime)); } catch {}
-        }
+        if (drift > 0.04) seekElement(clampedTarget);
       }
     }
 
     // Pause any cached elements for inactive or deleted clips
+    const knownClipIds = new Set();
+    const collectClipIds = (clips) => {
+      for (const c of clips) {
+        knownClipIds.add(c.id);
+        if (c.children) collectClipIds(c.children);
+      }
+    };
+    collectClipIds(project.clips || []);
+
     for (const [clipId, cached] of this.clipMediaCache.entries()) {
-      if (!activeIds.has(clipId) && cached.el && !cached.el.paused) {
-        cached.el.pause();
+      if (!activeIds.has(clipId)) {
+        cached.playingPending = false;
+        if (cached.el && !cached.el.paused) cached.el.pause();
+      }
+      if (!knownClipIds.has(clipId)) {
+        audioEngine.disconnectClip(clipId);
+        this.clipMediaCache.delete(clipId);
       }
     }
   }
