@@ -31,6 +31,15 @@ self.onmessage = async (ev) => {
     stageVisualizerMode,
   } = ev.data;
 
+  // Hydrate image blobs locally per worker into ImageBitmap for zero-DOM rendering
+  const bitmaps = [];
+  for (const a of project.mediaLibrary || []) {
+    if (a.type === 'image' && a.blob) {
+      a.element = await createImageBitmap(a.blob).catch(() => null);
+      if (a.element) bitmaps.push(a.element);
+    }
+  }
+
   const assetMap = new Map((project.mediaLibrary || []).map((a) => [a.id, a]));
   const mp4Map = new Map(mp4VideoTracks || []);
   const cursors = new Map();
@@ -93,8 +102,9 @@ self.onmessage = async (ev) => {
         if (!cursor) {
           const vTrack = mp4Map.get(asset.id);
           if (vTrack && asset.blob) {
-            const clipSrcStart = Math.max(0, clip.trimStart || 0);
-            const clipSrcEnd = clipSrcStart + clip.duration * speed + 0.5;
+            // Start decoding directly at this shard's initial srcTime instead of clip.trimStart=0
+            const clipSrcStart = Math.max(clip.trimStart || 0, srcTime - 0.05);
+            const clipSrcEnd = (clip.trimStart || 0) + clip.duration * speed + 0.5;
             cursor = new Mp4VideoCursor(asset.blob, vTrack, clipSrcStart, clipSrcEnd);
             cursors.set(clip.id, cursor);
           }
@@ -131,6 +141,7 @@ self.onmessage = async (ev) => {
     for (const cur of cursors.values()) cur.close();
     cursors.clear();
     overrides.clear();
+    for (const b of bitmaps) try { b.close(); } catch {}
     try { encoder.close(); } catch {}
   }
 };

@@ -113,20 +113,29 @@ export function hydrateMediaAsset(assetMeta, blob, onLateUpdate = null) {
     if (assetMeta.type === 'audio') {
       const audio = document.createElement('audio');
       audio.preload = 'auto';
+      ensureHydrateHost()?.appendChild(audio);
       let settled = false;
+      let resolvedAudio = null;
       const finishAudio = async (dur) => {
-        if (settled) return;
+        if (settled) {
+          if (resolvedAudio && dur > 0 && Math.abs((resolvedAudio.duration || 0) - dur) > 0.1) {
+            resolvedAudio.duration = dur;
+            onLateUpdate?.(resolvedAudio);
+          }
+          return;
+        }
         settled = true;
         const waveform = Array.isArray(assetMeta.waveform) && assetMeta.waveform.length
           ? assetMeta.waveform
           : await extractAudioWaveform(blob);
-        resolve({
+        resolvedAudio = {
           ...base,
           element: audio,
           duration: dur,
           thumbnailUrl: createThumbSvg('Audio Waveform', '#2f55d4', '#1a2d78'),
           waveform,
-        });
+        };
+        resolve(resolvedAudio);
       };
       audio.onloadedmetadata = () => {
         const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : (assetMeta.duration || 5);

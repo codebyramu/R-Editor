@@ -47,12 +47,23 @@ function collectAudioLeaves(clips, tracks, parentStart = 0, parentGain = 1, pare
   return out;
 }
 
-function collectUsedVideoAssetIds(clips, ids = new Set()) {
+function collectUsedAssetRanges(clips, out = new Map(), parentSpeed = 1) {
   for (const c of clips || []) {
-    if (c.children?.length) collectUsedVideoAssetIds(c.children, ids);
-    else if (c.mediaType === 'video' && c.assetId && !c.elementData) ids.add(c.assetId);
+    const spd = Math.max(0.25, (c.speed ?? 1) * parentSpeed);
+    if (c.children?.length) {
+      collectUsedAssetRanges(c.children, out, spd);
+      continue;
+    }
+    if (!c.assetId || c.elementData) continue;
+    const endSec = (c.trimStart || 0) + c.duration * spd;
+    const entry = out.get(c.assetId) || { isVideo: false, isAudio: false, isImage: false, maxEndSec: 0 };
+    if (c.mediaType === 'video') entry.isVideo = true;
+    else if (c.mediaType === 'audio') entry.isAudio = true;
+    else if (c.mediaType === 'image') entry.isImage = true;
+    entry.maxEndSec = Math.max(entry.maxEndSec, endSec);
+    out.set(c.assetId, entry);
   }
-  return ids;
+  return out;
 }
 
 class FallbackDomVideoCursor {
@@ -61,19 +72,37 @@ class FallbackDomVideoCursor {
     this.video.muted = true;
     this.video.playsInline = true;
     this.video.preload = 'auto';
+    this.video.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0.001;pointer-events:none;z-index:-1;';
+    const host = document.getElementById('media-hydrate-host') || document.body;
+    host?.appendChild(this.video);
     this.video.src = asset.objectUrl || asset.element?.currentSrc || asset.element?.src || '';
+    this.scratch = document.createElement('canvas');
+    this.scratchCtx = this.scratch.getContext('2d');
+    this.hasFrame = false;
     this.readyPromise = new Promise((resolve) => {
+      if (!this.video.src) { resolve(); return; }
       if (this.video.readyState >= 2) { resolve(); return; }
       const done = () => resolve();
       this.video.addEventListener('loadeddata', done, { once: true });
       this.video.addEventListener('error', done, { once: true });
-      setTimeout(done, 5000);
+      setTimeout(done, 8000);
     });
+  }
+
+  captureCurrent() {
+    if (this.video.readyState < 2 || !this.video.videoWidth || !this.video.videoHeight) return null;
+    if (this.scratch.width !== this.video.videoWidth || this.scratch.height !== this.video.videoHeight) {
+      this.scratch.width = this.video.videoWidth;
+      this.scratch.height = this.video.videoHeight;
+    }
+    this.scratchCtx.drawImage(this.video, 0, 0);
+    this.hasFrame = true;
+    return this.scratch;
   }
 
   async stepTo(targetSrcSec) {
     await this.readyPromise;
-    if (this.video.readyState < 2) return null;
+    if (this.video.readyState < 2) return this.hasFrame ? this.scratch : null;
     const dur = Number.isFinite(this.video.duration) && this.video.duration > 0 ? this.video.duration : targetSrcSec;
     const clamped = Math.max(0, Math.min(dur, targetSrcSec));
     if (Math.abs(this.video.currentTime - clamped) > 0.014) {
@@ -86,11 +115,11 @@ class FallbackDomVideoCursor {
           resolve();
         };
         this.video.addEventListener('seeked', finish);
-        setTimeout(finish, 400);
+        setTimeout(finish, 2500);
         try { this.video.currentTime = clamped; } catch { finish(); }
       });
     }
-    return this.video;
+    return this.captureCurrent() || (this.hasFrame ? this.scratch : null);
   }
 
   close() {
@@ -98,6 +127,7 @@ class FallbackDomVideoCursor {
       this.video.pause();
       this.video.removeAttribute('src');
       this.video.load();
+      this.video.remove();
     } catch {}
   }
 }
@@ -333,14 +363,23 @@ async function exportParallelWorkers({
   const workerCount = Math.min(3, Math.max(2, Math.floor(cores / 4) || 2));
   const stageVisualizerMode = stageRenderer.getState?.()?.stageVisualizerMode || 'none';
 
-  // Convert image assets to transferable ImageBitmaps & clone serializable project metadata + Blobs
+  // Clone serializable project metadata + Blobs (images + videos) for zero-DOM worker execution
   const workerMedia = [];
-  const transferBitmaps = [];
   for (const a of project.mediaLibrary || []) {
-    if (a.type === 'image' && a.element) {
-      const bmp = await createImageBitmap(a.element).catch(() => null);
-      if (bmp) transferBitmaps.push(bmp);
-      workerMedia.push({ id: a.id, type: a.type, name: a.name, width: a.width, height: a.height, duration: a.duration, element: bmp });
+    if (a.type === 'image') {
+      let imgBlob = a.blob || null;
+      if (!imgBlob && a.element) {
+        try {
+          const w = a.element.naturalWidth || a.width || 640;
+          const h = a.element.naturalHeight || a.height || 360;
+          const tc = document.createElement('canvas');
+          tc.width = w;
+          tc.height = h;
+          tc.getContext('2d').drawImage(a.element, 0, 0, w, h);
+          imgBlob = await new Promise((res) => tc.toBlob(res, 'image/png'));
+        } catch {}
+      }
+      workerMedia.push({ id: a.id, type: a.type, name: a.name, width: a.width, height: a.height, duration: a.duration, blob: imgBlob });
     } else if (a.type === 'video' && a.blob) {
       workerMedia.push({ id: a.id, type: a.type, name: a.name, width: a.width, height: a.height, duration: a.duration, blob: a.blob });
     } else {
@@ -445,7 +484,6 @@ async function exportParallelWorkers({
   } finally {
     signal?.removeEventListener('abort', abortHandler);
     for (const w of workers) try { w.terminate(); } catch {}
-    for (const bmp of transferBitmaps) try { bmp.close(); } catch {}
   }
 }
 
@@ -471,31 +509,27 @@ async function exportViaWebCodecs({
 
   const tStartWall = performance.now();
   const assetMap = new Map((project.mediaLibrary || []).map((a) => [a.id, a]));
+  const usedAssetRanges = collectUsedAssetRanges(project.clips);
   const mp4TrackCache = new Map();
   const mp4VideoSupportMap = new Map();
 
   onProgress?.(0.02, 0, 'Indexing source media…');
-  for (const asset of assetMap.values()) {
+  for (const [assetId, info] of usedAssetRanges.entries()) {
     checkAbort();
-    if (asset.blob && (asset.type === 'video' || asset.type === 'audio')) {
-      const tracks = await parseMp4Tracks(asset.blob).catch(() => null);
-      if (tracks) {
-        mp4TrackCache.set(asset.id, tracks);
-        if (tracks.video) {
-          const vdSup = await VideoDecoder.isConfigSupported(tracks.video.config).catch(() => ({ supported: false }));
-          mp4VideoSupportMap.set(asset.id, vdSup.supported);
-        }
+    const asset = assetMap.get(assetId);
+    if (!asset?.blob) continue;
+    // Skip parsing audio-only files or < 90MB audio-only tracks; decodeAudioData handles those directly
+    const needsMp4Index = info.isVideo || (info.isAudio && asset.blob.size > 90 * 1024 * 1024);
+    if (!needsMp4Index) continue;
+    const tracks = await parseMp4Tracks(asset.blob, { maxEndSec: info.maxEndSec, deadlineMs: 5000 }).catch(() => null);
+    if (tracks) {
+      mp4TrackCache.set(asset.id, tracks);
+      if (tracks.video) {
+        const vdSup = await VideoDecoder.isConfigSupported(tracks.video.config).catch(() => ({ supported: false }));
+        mp4VideoSupportMap.set(asset.id, vdSup.supported);
       }
     }
   }
-
-  const totalFrames = Math.max(1, Math.round(totalDuration * fps));
-  const usedVideoIds = collectUsedVideoAssetIds(project.clips);
-  const allVideosWorkerReady = [...usedVideoIds].every((id) => mp4VideoSupportMap.get(id) === true);
-  const hasImageAssets = (project.mediaLibrary || []).some((a) => a.type === 'image');
-  const stageVisualizerMode = stageRenderer.getState?.()?.stageVisualizerMode || 'none';
-  const hasVisualizer = stageVisualizerMode !== 'none'
-    || (project.clips || []).some((c) => c.elementData?.kind === 'visualizer');
 
   const encodeAudioPromise = (async () => {
     const mixedAudioBuffer = await renderOfflineAudioMix(project, totalDuration, assetMap, mp4TrackCache);
@@ -510,8 +544,15 @@ async function exportViaWebCodecs({
     return { mixedAudioBuffer, audioChunks: chunks };
   })();
 
-  // Parallel Web Worker sharding for multi-core speedup when >= 3s and no unsupported DOM video/image elements
-  if (typeof Worker !== 'undefined' && typeof OffscreenCanvas !== 'undefined' && totalFrames >= 90 && allVideosWorkerReady && !hasImageAssets && !hasVisualizer) {
+  const totalFrames = Math.max(1, Math.round(totalDuration * fps));
+  const usedVideoIds = [...usedAssetRanges.entries()].filter(([, v]) => v.isVideo).map(([id]) => id);
+  const allVideosWorkerReady = usedVideoIds.every((id) => mp4VideoSupportMap.get(id) === true);
+  const stageVisualizerMode = stageRenderer.getState?.()?.stageVisualizerMode || 'none';
+  const hasVisualizer = stageVisualizerMode !== 'none'
+    || (project.clips || []).some((c) => c.elementData?.kind === 'visualizer');
+
+  // Parallel Web Worker sharding for multi-core speedup whenever >= 3s and videos are WebCodecs-decodable
+  if (typeof Worker !== 'undefined' && typeof OffscreenCanvas !== 'undefined' && totalFrames >= 90 && allVideosWorkerReady && !hasVisualizer) {
     onProgress?.(0.06, 0, 'Mixing audio & encoding parallel shards…');
     const blob = await exportParallelWorkers({
       project,
@@ -620,15 +661,26 @@ async function exportViaWebCodecs({
         if (!cursor) {
           const mp4Tracks = mp4TrackCache.get(asset.id);
           if (mp4Tracks?.video && mp4VideoSupportMap.get(asset.id) && asset.blob) {
-            const clipSrcStart = Math.max(0, clip.trimStart || 0);
-            const clipSrcEnd = clipSrcStart + clip.duration * speed + 0.5;
+            const clipSrcStart = Math.max(clip.trimStart || 0, srcTime - 0.05);
+            const clipSrcEnd = (clip.trimStart || 0) + clip.duration * speed + 0.5;
             cursor = new Mp4VideoCursor(asset.blob, mp4Tracks.video, clipSrcStart, clipSrcEnd);
           }
           if (!cursor) cursor = new FallbackDomVideoCursor(asset);
           cursors.set(clip.id, cursor);
         }
 
-        const frame = await cursor.stepTo(srcTime);
+        let frame = null;
+        try {
+          frame = await cursor.stepTo(srcTime);
+        } catch (decErr) {
+          if (cursor instanceof Mp4VideoCursor) {
+            console.warn('Mp4VideoCursor error on clip, switching clip to DOM fallback:', decErr);
+            cursor.close();
+            cursor = new FallbackDomVideoCursor(asset);
+            cursors.set(clip.id, cursor);
+            frame = await cursor.stepTo(srcTime);
+          }
+        }
         if (frame) overrides.set(clip.id, frame);
       }
 
@@ -792,6 +844,7 @@ export async function exportTimelineToWebm(options) {
       return await exportViaWebCodecs(options);
     } catch (err) {
       if (err?.name === 'AbortError') throw err;
+      console.warn('WebCodecs export failed, falling back to MediaRecorder:', err);
     }
   }
   return exportViaMediaRecorder(options);

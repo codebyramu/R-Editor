@@ -470,7 +470,13 @@ function updateTimelineActionButtons() {
   dom.btnDuplicate.disabled = !clip;
   dom.btnDeleteClip.disabled = !clip;
   $('btn-center-selected').disabled = !clip || clip.track.startsWith('audio');
-  const canSplit = clip && state.currentTime > startOf(clip)+0.05 && state.currentTime < startOf(clip)+clip.duration-0.05;
+  const root = workspaceRoot();
+  const list = editList();
+  const t = state.currentTime - (list === root?.children ? startOf(root) - (root.trimStart || 0) : 0);
+  const hasAnyAtPlayhead = list.some((c) => t > c.start + 0.05 && t < c.start + c.duration - 0.05);
+  const canSplit = clip
+    ? (state.currentTime > startOf(clip) + 0.05 && state.currentTime < startOf(clip) + clip.duration - 0.05)
+    : hasAnyAtPlayhead;
   dom.btnSplit.disabled = !canSplit;
 }
 
@@ -1046,9 +1052,15 @@ async function applyStarterTemplate(tpl) {
 }
 
 function splitSelectedClip() {
-  const targets = selectedClips().filter(
+  let targets = selectedClips().filter(
     (c) => state.currentTime > startOf(c) + 0.05 && state.currentTime < startOf(c) + c.duration - 0.05,
   );
+  if (!targets.length && !selectedClips().length) {
+    const root = workspaceRoot();
+    const list = editList();
+    const t = state.currentTime - (list === root?.children ? startOf(root) - (root.trimStart || 0) : 0);
+    targets = list.filter((c) => t > c.start + 0.05 && t < c.start + c.duration - 0.05);
+  }
   if (!targets.length) return;
   commitHistory();
   for (const clip of targets) {
@@ -1723,6 +1735,7 @@ function renderRightRailAndDrawer() {
     : [
         { id: 'captions', label: 'Captions', icon: 'CC' },
         { id: 'audio', label: 'Audio', icon: '🔊' },
+        { id: 'crop', label: 'Crop', icon: '⊡' },
         { id: 'animations', label: 'Animations', icon: '◈' },
         { id: 'fade', label: 'Fade', icon: '◐' },
         { id: 'filters', label: 'Filters', icon: '◎' },
@@ -1791,6 +1804,67 @@ function renderRightRailAndDrawer() {
 
   if (!clip) {
     body.innerHTML = `<p class="visual-tile-label" style="padding:8px 0;">Select a clip on the timeline to adjust its ${activeMeta.label.toLowerCase()}.</p>`;
+    return;
+  }
+
+  if (state.activeRightTab === 'crop') {
+    if (clip.track.startsWith('audio')) {
+      body.innerHTML = '<p class="visual-tile-label">Audio clips cannot be cropped visually. Use Split or timeline trim handles to cut audio.</p>';
+      return;
+    }
+    const crop = { left: 0, right: 0, top: 0, bottom: 0, ...clip.crop };
+    const applyDraft = (next) => {
+      if (next.left + next.right >= 98 || next.top + next.bottom >= 98) {
+        showToast('Keep at least 2% visible area between crop edges', 'info');
+        return false;
+      }
+      clip.crop = { ...next };
+      onUpdate();
+      return true;
+    };
+    const presetsBox = document.createElement('div');
+    presetsBox.className = 'content-group-box';
+    presetsBox.innerHTML = '<div class="section-header-row"><span>Quick Crop Presets</span></div><div class="filter-pills"></div>';
+    const pills = presetsBox.querySelector('.filter-pills');
+    const presetDefs = [
+      ['Reset (0%)', { left: 0, right: 0, top: 0, bottom: 0 }],
+      ['Center 10%', { left: 10, right: 10, top: 10, bottom: 10 }],
+      ['Tight 20%', { left: 20, right: 20, top: 20, bottom: 20 }],
+      ['1:1 Square', { left: 12, right: 12, top: 0, bottom: 0 }],
+      ['9:16 Vertical', { left: 28, right: 28, top: 0, bottom: 0 }],
+      ['21:9 Cinema', { left: 0, right: 0, top: 16, bottom: 16 }],
+    ];
+    for (const [label, preset] of presetDefs) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'mini-pill-btn';
+      b.textContent = label;
+      b.addEventListener('click', () => {
+        commitHistory();
+        Object.assign(crop, preset);
+        clip.crop = { ...crop };
+        renderRightRailAndDrawer();
+        onUpdate();
+      });
+      pills.appendChild(b);
+    }
+    body.appendChild(presetsBox);
+    for (const edge of ['left', 'right', 'top', 'bottom']) {
+      body.appendChild(
+        buildRangeControl({
+          label: `Crop ${edge[0].toUpperCase() + edge.slice(1)}`,
+          min: 0,
+          max: 85,
+          value: crop[edge] || 0,
+          unit: '%',
+          onChangeCommit: commitHistory,
+          onInput: (val) => {
+            const candidate = { ...crop, [edge]: val };
+            if (applyDraft(candidate)) crop[edge] = val;
+          },
+        }),
+      );
+    }
     return;
   }
 
@@ -2346,36 +2420,57 @@ function renderSizePopover() {
 }
 
 function openCrop(clip) {
+  const prevCrop = clip.crop ? { ...clip.crop } : null;
   const body = document.createElement('div');
   const draft = { left: 0, right: 0, top: 0, bottom: 0, ...clip.crop };
-  for (const edge of Object.keys(draft)) {
+  for (const edge of ['left', 'right', 'top', 'bottom']) {
     body.append(
       buildRangeControl({
         label: edge[0].toUpperCase() + edge.slice(1),
         min: 0,
-        max: 99,
-        value: draft[edge],
+        max: 90,
+        value: draft[edge] || 0,
         unit: '%',
         onInput: (value) => {
+          const candidate = { ...draft, [edge]: value };
+          if (candidate.left + candidate.right >= 98 || candidate.top + candidate.bottom >= 98) return;
           draft[edge] = value;
+          clip.crop = { ...draft };
+          renderStageAndTime();
         },
       }),
     );
   }
-  const apply = document.createElement('button');
-  apply.className = 'primary-btn';
-  apply.textContent = 'Apply crop';
-  apply.onclick = () => {
-    if (draft.left + draft.right >= 100 || draft.top + draft.bottom >= 100) {
-      showToast('Keep a visible area between the crop edges', 'info');
-      return;
-    }
+  const btnRow = document.createElement('div');
+  btnRow.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;margin-top:8px;';
+  const reset = document.createElement('button');
+  reset.type = 'button';
+  reset.className = 'ghost-btn';
+  reset.textContent = 'Reset';
+  reset.onclick = () => {
     commitHistory();
-    clip.crop = draft;
+    clip.crop = { left: 0, right: 0, top: 0, bottom: 0 };
     closeModal();
     finishEdit();
   };
-  body.append(apply);
+  const apply = document.createElement('button');
+  apply.type = 'button';
+  apply.className = 'primary-btn';
+  apply.textContent = 'Apply crop';
+  apply.onclick = () => {
+    if (draft.left + draft.right >= 98 || draft.top + draft.bottom >= 98) {
+      showToast('Keep a visible area between the crop edges', 'info');
+      return;
+    }
+    const nextCrop = { ...draft };
+    clip.crop = prevCrop;
+    commitHistory();
+    clip.crop = nextCrop;
+    closeModal();
+    finishEdit();
+  };
+  btnRow.append(reset, apply);
+  body.append(btnRow);
   openModal('Crop clip', body);
 }
 
@@ -2924,6 +3019,11 @@ function bindEvents() {
   });
   $('btn-quick-captions').addEventListener('click', () => {
     state.activeRightTab = state.activeRightTab === 'captions' ? null : 'captions';
+    renderRightRailAndDrawer();
+    syncViewportAspectRatio();
+  });
+  $('btn-quick-crop').addEventListener('click', () => {
+    state.activeRightTab = state.activeRightTab === 'crop' ? null : 'crop';
     renderRightRailAndDrawer();
     syncViewportAspectRatio();
   });

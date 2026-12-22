@@ -348,12 +348,16 @@ function parseMoof(moofBytes, moofFileStart, trackMap, trexDefaults) {
     }
 
     const usScale = 1_000_000 / track.timescale;
+    let runOff = baseDataOffset;
     for (const trun of iterBoxes(moofBytes, box.payloadStart, box.end).filter((b) => b.type === 'trun')) {
       const trunVer = moofBytes[trun.payloadStart];
       const trunFlags = (moofBytes[trun.payloadStart + 1] << 16) | (moofBytes[trun.payloadStart + 2] << 8) | moofBytes[trun.payloadStart + 3];
       const count = view.getUint32(trun.payloadStart + 4, false);
       let tp = trun.payloadStart + 8;
-      let runOff = (trunFlags & 0x01) ? (tp += 4, baseDataOffset + view.getInt32(tp - 4, false)) : baseDataOffset;
+      if (trunFlags & 0x01) {
+        runOff = baseDataOffset + view.getInt32(tp, false);
+        tp += 4;
+      }
       const firstFlags = (trunFlags & 0x04) ? (tp += 4, view.getUint32(tp - 4, false)) : null;
 
       for (let i = 0; i < count; i += 1) {
@@ -365,7 +369,11 @@ function parseMoof(moofBytes, moofFileStart, trackMap, trexDefaults) {
         const ctsOff = (trunFlags & 0x800)
           ? (tp += 4, trunVer === 0 ? view.getUint32(tp - 4, false) : view.getInt32(tp - 4, false))
           : 0;
-        const isSync = track.kind === 'audio' ? true : (((sFlags >> 16) & 0x01) === 0);
+        const dependsOn = (sFlags >>> 24) & 0x03;
+        const isNonSyncFlag = (sFlags >>> 16) & 0x01;
+        const isSync = track.kind === 'audio'
+          ? true
+          : (dependsOn === 2 || (dependsOn === 0 && isNonSyncFlag === 0));
         if (size > 0) {
           track.samples.push({
             offset: runOff,
@@ -383,8 +391,10 @@ function parseMoof(moofBytes, moofFileStart, trackMap, trexDefaults) {
   }
 }
 
-export async function parseMp4Tracks(blob) {
+export async function parseMp4Tracks(blob, opts = {}) {
   if (!blob || blob.size < 16) return null;
+  const maxEndSec = Number.isFinite(opts.maxEndSec) ? opts.maxEndSec : Infinity;
+  const deadline = performance.now() + (opts.deadlineMs || 5000);
   const headerProbe = new Uint8Array(await blob.slice(0, Math.min(32, blob.size)).arrayBuffer());
   if (readFourCC(headerProbe, 4) !== 'ftyp') return null;
 
@@ -393,6 +403,7 @@ export async function parseMp4Tracks(blob) {
   const moofLocations = [];
 
   while (pos + 8 <= blob.size) {
+    if (moovBytes && performance.now() > deadline) break;
     const hdrBuf = await blob.slice(pos, Math.min(pos + 16, blob.size)).arrayBuffer();
     const hdr = new Uint8Array(hdrBuf);
     const hv = new DataView(hdrBuf);
@@ -412,6 +423,7 @@ export async function parseMp4Tracks(blob) {
       moovBytes = new Uint8Array(await blob.slice(pos, pos + size).arrayBuffer());
     } else if (type === 'moof') {
       moofLocations.push({ start: pos, size });
+      if (moovBytes && Number.isFinite(maxEndSec) && moofLocations.length > 4000) break;
     }
     pos += size;
   }
@@ -432,9 +444,34 @@ export async function parseMp4Tracks(blob) {
   const needsFragments = tracks.some((t) => t.samples.length === 0) && moofLocations.length > 0;
   if (needsFragments) {
     const trexDefaults = parseTrexDefaults(moovBytes, 8, moovBytes.length);
+    const maxEndUs = Number.isFinite(maxEndSec) ? (maxEndSec + 2.0) * 1_000_000 : Infinity;
+    let firstPtsUs = null;
     for (const loc of moofLocations) {
+      if (performance.now() > deadline) break;
       const moofBytes = new Uint8Array(await blob.slice(loc.start, loc.start + loc.size).arrayBuffer());
       parseMoof(moofBytes, loc.start, trackMap, trexDefaults);
+      const vid = tracks.find((t) => t.kind === 'video' && t.samples.length > 0);
+      if (vid) {
+        if (firstPtsUs === null) firstPtsUs = vid.samples[0].ptsUs;
+        if (Number.isFinite(maxEndUs) && vid.samples[vid.samples.length - 1].ptsUs - firstPtsUs >= maxEndUs) {
+          break;
+        }
+      }
+    }
+  }
+
+  // Normalize tracks whose stream timestamps start far past 0 (e.g. live fMP4 tfdt offsets)
+  for (const track of tracks) {
+    if (track.samples.length === 0) continue;
+    let minPts = track.samples[0].ptsUs;
+    for (let i = 1; i < Math.min(16, track.samples.length); i += 1) {
+      if (track.samples[i].ptsUs < minPts) minPts = track.samples[i].ptsUs;
+    }
+    if (minPts > 500_000) {
+      for (const s of track.samples) {
+        s.ptsUs -= minPts;
+        s.dtsUs -= minPts;
+      }
     }
   }
 

@@ -911,9 +911,8 @@ button:disabled { opacity: 0.38; cursor: not-allowed; }
 .timeline-resizer:hover { background: var(--accent-bright); }
 
 .transport-strip {
-  height: 44px;
   min-height: 44px;
-  padding: 0 12px;
+  padding: 8px 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1021,7 +1020,7 @@ button:disabled { opacity: 0.38; cursor: not-allowed; }
   height: 3px;
   border-radius: 3px;
   background: #38df88;
-  box-shadow: 0 0 9px rgba(56, 223, 136, .75);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
   z-index: 12;
   pointer-events: none;
 }

@@ -648,11 +648,20 @@ export class StageRenderer {
       this.drawElementClip(ctx, clip, time, width, height, trackBlend);
       return;
     }
-    const overrideFrame = this.exportFrameOverrides?.get(clip.id) || null;
-    const el = overrideFrame || (asset?.type === 'video' ? this.getPlayableElement(clip, asset) : asset?.element);
+    if (this.exportFrameOverrides) {
+      const overrideFrame = this.exportFrameOverrides.get(clip.id) || null;
+      if (!overrideFrame) return;
+      const el = overrideFrame;
+      const srcW = asset?.width || el.displayWidth || el.codedWidth || el.videoWidth || el.naturalWidth || el.width || width;
+      const srcH = asset?.height || el.displayHeight || el.codedHeight || el.videoHeight || el.naturalHeight || el.height || height;
+      if (!srcW || !srcH) return;
+      return this.#drawResolvedVisual(ctx, clip, el, srcW, srcH, time, width, height, trackBlend);
+    }
+
+    const el = asset?.type === 'video' ? this.getPlayableElement(clip, asset) : asset?.element;
     if (!el) return;
     let drawableEl = el;
-    if (!overrideFrame && asset?.type === 'video' && el.readyState < 2) {
+    if (asset?.type === 'video' && el.readyState < 2) {
       const cached = this.clipMediaCache.get(clip.id);
       if (cached?.posterCanvas && cached.posterCanvas.width > 0) {
         drawableEl = cached.posterCanvas;
@@ -665,6 +674,10 @@ export class StageRenderer {
     const srcW = asset.width || el.displayWidth || el.codedWidth || el.videoWidth || el.naturalWidth || drawableEl.width || width;
     const srcH = asset.height || el.displayHeight || el.codedHeight || el.videoHeight || el.naturalHeight || drawableEl.height || height;
     if (!srcW || !srcH) return;
+    return this.#drawResolvedVisual(ctx, clip, drawableEl, srcW, srcH, time, width, height, trackBlend);
+  }
+
+  #drawResolvedVisual(ctx, clip, drawableEl, srcW, srcH, time, width, height, trackBlend) {
 
     const env = computeClipEnvelope(clip, time);
     if (env.alpha <= 0.002) return;
