@@ -66,9 +66,62 @@ class AudioDspEngine {
     this.sourceNodes = new WeakMap(); // HTMLMediaElement -> MediaElementAudioSourceNode
     this.freqData = null;
     this.timeData = null;
+    this.offlineAudioBuffer = null;
+    this.offlineClockTime = 0;
+    this._gestureBound = false;
+  }
+
+  installGestureAutoResume() {
+    if (this._gestureBound || typeof window === 'undefined') return;
+    this._gestureBound = true;
+    const resume = () => {
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+    };
+    window.addEventListener('pointerdown', resume, { capture: true, passive: true });
+    window.addEventListener('keydown', resume, { capture: true, passive: true });
+  }
+
+  hasActiveDsp(clip) {
+    const d = clip?.audioDsp;
+    if (!d) return false;
+    return Boolean(
+      (d.gain ?? 0) !== 0
+      || (d.pan ?? 0) !== 0
+      || (d.bass ?? 0) !== 0
+      || (d.treble ?? 0) !== 0
+      || (d.highPass ?? 20) > 20
+      || (d.lowPass ?? 20000) < 20000
+      || (d.bandPass ?? 0) > 40
+      || (d.notch ?? 0) > 40
+      || (d.eqMode && d.eqMode !== 'none')
+      || (d.compressor ?? 0) > 0
+      || (d.limiter ?? 0) < 0
+      || (d.expander ?? 0) > 0
+      || (d.noiseGate ?? 0) > 0
+      || (d.delay ?? 0) > 0
+      || (d.reverb ?? 0) > 0
+      || (d.supermassive ?? 0) > 0
+      || (d.stereoEnhancer ?? 0) > 0
+      || (d.aiNoiseReduction ?? 0) > 0
+      || d.monoDownmix
+      || d.swapChannels
+      || d.copyChannel
+      || d.midSide
+      || d.invertPolarity
+      || d.declick
+      || (d.normalizeMode && d.normalizeMode !== 'none'),
+    );
+  }
+
+  setOfflineExportAudio(buffer, time = 0) {
+    this.offlineAudioBuffer = buffer || null;
+    this.offlineClockTime = time || 0;
   }
 
   ensureContext() {
+    this.installGestureAutoResume();
     if (!this.ctx) {
       const Ctx = window.AudioContext || window.webkitAudioContext;
       this.ctx = new Ctx();
@@ -79,6 +132,11 @@ class AudioDspEngine {
       this.timeData = new Uint8Array(this.analyser.fftSize);
       this.masterGain.connect(this.analyser);
       this.analyser.connect(this.ctx.destination);
+      this.ctx.addEventListener?.('statechange', () => {
+        if (this.ctx?.state === 'suspended' && this.nodes.size > 0) {
+          this.ctx.resume().catch(() => {});
+        }
+      });
     }
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
@@ -95,168 +153,134 @@ class AudioDspEngine {
     return this.exportDest.stream;
   }
 
-  connectElement(clipId, mediaEl) {
-    if (!mediaEl || this.nodes.has(clipId)) return this.nodes.get(clipId) || null;
-    try {
-      const ctx = this.ensureContext();
-      let src = this.sourceNodes.get(mediaEl);
-      if (!src) {
-        src = ctx.createMediaElementSource(mediaEl);
-        this.sourceNodes.set(mediaEl, src);
-      } else {
-        try { src.disconnect(); } catch {}
-      }
-      const gainNode = ctx.createGain();
-      const panner = ctx.createStereoPanner();
-      const bass = ctx.createBiquadFilter();
-      bass.type = 'lowshelf';
-      bass.frequency.value = 180;
-      const lowMidEq = ctx.createBiquadFilter();
-      lowMidEq.type = 'peaking';
-      lowMidEq.frequency.value = 420;
-      const midEq = ctx.createBiquadFilter();
-      midEq.type = 'peaking';
-      midEq.frequency.value = 1000;
-      const highMidEq = ctx.createBiquadFilter();
-      highMidEq.type = 'peaking';
-      highMidEq.frequency.value = 2800;
-      const treble = ctx.createBiquadFilter();
-      treble.type = 'highshelf';
-      treble.frequency.value = 4200;
-      const hpf = ctx.createBiquadFilter();
-      hpf.type = 'highpass';
-      hpf.frequency.value = 20;
-      const lpf = ctx.createBiquadFilter();
-      lpf.type = 'lowpass';
-      lpf.frequency.value = 20000;
-      const extraFilter = ctx.createBiquadFilter();
-      extraFilter.type = 'allpass';
-      const compressor = ctx.createDynamicsCompressor();
+  buildDspNodes(ctx, destNode, sourceNode, mediaEl = null) {
+    const gainNode = ctx.createGain();
+    const panner = ctx.createStereoPanner();
+    const bass = ctx.createBiquadFilter();
+    bass.type = 'lowshelf';
+    bass.frequency.value = 180;
+    const lowMidEq = ctx.createBiquadFilter();
+    lowMidEq.type = 'peaking';
+    lowMidEq.frequency.value = 420;
+    const midEq = ctx.createBiquadFilter();
+    midEq.type = 'peaking';
+    midEq.frequency.value = 1000;
+    const highMidEq = ctx.createBiquadFilter();
+    highMidEq.type = 'peaking';
+    highMidEq.frequency.value = 2800;
+    const treble = ctx.createBiquadFilter();
+    treble.type = 'highshelf';
+    treble.frequency.value = 4200;
+    const hpf = ctx.createBiquadFilter();
+    hpf.type = 'highpass';
+    hpf.frequency.value = 20;
+    const lpf = ctx.createBiquadFilter();
+    lpf.type = 'lowpass';
+    lpf.frequency.value = 20000;
+    const extraFilter = ctx.createBiquadFilter();
+    extraFilter.type = 'allpass';
+    const compressor = ctx.createDynamicsCompressor();
 
-      // Upmix mono sources to stereo speakers before ChannelSplitterNode (whose interpretation must remain 'discrete')
-      panner.channelCount = 2;
-      panner.channelCountMode = 'explicit';
-      panner.channelInterpretation = 'speakers';
-      const splitter = ctx.createChannelSplitter(2);
-      const merger = ctx.createChannelMerger(2);
-      const ll = ctx.createGain();
-      const rl = ctx.createGain();
-      const lr = ctx.createGain();
-      const rr = ctx.createGain();
-      splitter.connect(ll, 0);
-      splitter.connect(lr, 0);
-      splitter.connect(rl, 1);
-      splitter.connect(rr, 1);
-      ll.connect(merger, 0, 0);
-      rl.connect(merger, 0, 0);
-      lr.connect(merger, 0, 1);
-      rr.connect(merger, 0, 1);
+    // Upmix mono sources to stereo speakers before ChannelSplitterNode (whose interpretation must remain 'discrete')
+    panner.channelCount = 2;
+    panner.channelCountMode = 'explicit';
+    panner.channelInterpretation = 'speakers';
+    const splitter = ctx.createChannelSplitter(2);
+    const merger = ctx.createChannelMerger(2);
+    const ll = ctx.createGain();
+    const rl = ctx.createGain();
+    const lr = ctx.createGain();
+    const rr = ctx.createGain();
+    splitter.connect(ll, 0);
+    splitter.connect(lr, 0);
+    splitter.connect(rl, 1);
+    splitter.connect(rr, 1);
+    ll.connect(merger, 0, 0);
+    rl.connect(merger, 0, 0);
+    lr.connect(merger, 0, 1);
+    rr.connect(merger, 0, 1);
 
-      const delay = ctx.createDelay(1.5);
-      delay.delayTime.value = 0.24;
-      const delayWet = ctx.createGain();
-      delayWet.gain.value = 0;
-      const dryWet = ctx.createGain();
-      dryWet.gain.value = 1;
-      const reverb = ctx.createConvolver();
-      reverb.buffer = createImpulseResponse(ctx, 2.0, 2.4, false);
-      const reverbWet = ctx.createGain();
-      reverbWet.gain.value = 0;
+    // Build delay & convolver reverb nodes lazily only when used so idle audio clips don't waste FFT convolution CPU
+    const bypassWet = ctx.createGain();
+    bypassWet.gain.value = 1;
 
-      // Chain: src -> hpf -> lpf -> extraFilter -> bass -> lowMidEq -> midEq -> highMidEq -> treble -> compressor -> panner -> splitter/merger
-      src.connect(hpf);
-      hpf.connect(lpf);
-      lpf.connect(extraFilter);
-      extraFilter.connect(bass);
-      bass.connect(lowMidEq);
-      lowMidEq.connect(midEq);
-      midEq.connect(highMidEq);
-      highMidEq.connect(treble);
-      treble.connect(compressor);
-      compressor.connect(panner);
-      panner.connect(splitter);
+    sourceNode.connect(hpf);
+    hpf.connect(lpf);
+    lpf.connect(extraFilter);
+    extraFilter.connect(bass);
+    bass.connect(lowMidEq);
+    lowMidEq.connect(midEq);
+    midEq.connect(highMidEq);
+    highMidEq.connect(treble);
+    treble.connect(compressor);
+    compressor.connect(panner);
+    panner.connect(splitter);
 
-      merger.connect(dryWet);
-      merger.connect(delay);
-      delay.connect(delayWet);
-      merger.connect(reverb);
-      reverb.connect(reverbWet);
+    merger.connect(bypassWet);
+    bypassWet.connect(gainNode);
+    gainNode.connect(destNode);
 
-      dryWet.connect(gainNode);
-      delayWet.connect(gainNode);
-      reverbWet.connect(gainNode);
-      gainNode.connect(this.masterGain);
-
-      const graph = {
-        el: mediaEl, src, gainNode, panner, bass, lowMidEq, midEq, highMidEq, treble, hpf, lpf,
-        extraFilter, compressor, ll, rl, lr, rr, delay, delayWet, reverb, reverbWet, shimmerBuilt: false,
-      };
-      this.nodes.set(clipId, graph);
-      return graph;
-    } catch {
-      return null;
-    }
+    return {
+      ctx, el: mediaEl, src: sourceNode, merger, gainNode, panner, bass, lowMidEq, midEq, highMidEq, treble, hpf, lpf,
+      extraFilter, compressor, ll, rl, lr, rr,
+      delay: null, delayWet: null, reverb: null, reverbWet: null, shimmerBuilt: false,
+    };
   }
 
-  disconnectClip(clipId) {
-    const g = this.nodes.get(clipId);
-    if (!g) return;
-    try { g.src.disconnect(); } catch {}
-    try { g.gainNode.disconnect(); } catch {}
-    this.nodes.delete(clipId);
-  }
-
-  applyClipDsp(clip, effectiveGain = 1, muted = false) {
-    const g = this.nodes.get(clip.id);
-    if (!g || !this.ctx) return;
+  applyDspParams(ctx, g, clip, effectiveGain = 1, muted = false, atTime = null) {
     const dsp = clip.audioDsp || {};
-    const now = this.ctx.currentTime;
+    const now = atTime ?? ctx.currentTime;
+    const snap = atTime !== null || ctx.state !== 'running';
 
     const mute = muted || clip.muted || dsp.mute;
     const dbGain = Math.pow(10, (dsp.gain ?? 0) / 20);
     const phase = dsp.invertPolarity ? -1 : 1;
     const normFactor = dsp.normalizeMode === '2pass' ? 1.24 : dsp.normalizeMode === '1pass' ? 1.12 : 1;
     const targetGain = mute ? 0 : Math.max(0, Math.min(3.2, effectiveGain * dbGain * normFactor)) * phase;
-    g.gainNode.gain.setTargetAtTime(targetGain, now, 0.015);
+    const setParam = (param, val, tc = 0.02) => {
+      if (snap) param.setValueAtTime(val, now);
+      else param.setTargetAtTime(val, now, tc);
+    };
+    g.gainNode.gain.cancelScheduledValues(now);
+    setParam(g.gainNode.gain, targetGain, 0.008);
 
-    g.panner.pan.setTargetAtTime(Math.max(-1, Math.min(1, (dsp.pan ?? 0) / 100)), now, 0.02);
-    g.bass.gain.setTargetAtTime(dsp.bass ?? 0, now, 0.02);
-    g.treble.gain.setTargetAtTime(dsp.treble ?? 0, now, 0.02);
-    g.hpf.frequency.setTargetAtTime(Math.max(20, dsp.highPass ?? 20), now, 0.02);
+    setParam(g.panner.pan, Math.max(-1, Math.min(1, (dsp.pan ?? 0) / 100)));
+    setParam(g.bass.gain, dsp.bass ?? 0);
+    setParam(g.treble.gain, dsp.treble ?? 0);
+    setParam(g.hpf.frequency, Math.max(20, dsp.highPass ?? 20));
     const nrCap = (dsp.aiNoiseReduction ?? 0) > 0 ? Math.max(3200, 18000 - (dsp.aiNoiseReduction * 120)) : 20000;
-    g.lpf.frequency.setTargetAtTime(Math.min(nrCap, dsp.lowPass ?? 20000), now, 0.02);
+    setParam(g.lpf.frequency, Math.min(nrCap, dsp.lowPass ?? 20000));
 
     if ((dsp.bandPass ?? 0) > 40) {
       g.extraFilter.type = 'bandpass';
-      g.extraFilter.frequency.setTargetAtTime(dsp.bandPass, now, 0.02);
+      setParam(g.extraFilter.frequency, dsp.bandPass);
       g.extraFilter.Q.value = 1.6;
     } else if ((dsp.notch ?? 0) > 40) {
       g.extraFilter.type = 'notch';
-      g.extraFilter.frequency.setTargetAtTime(dsp.notch, now, 0.02);
+      setParam(g.extraFilter.frequency, dsp.notch);
       g.extraFilter.Q.value = 4.5;
     } else {
       g.extraFilter.type = 'allpass';
     }
 
     if (dsp.eqMode === '3band') {
-      g.lowMidEq.gain.setTargetAtTime(2, now, 0.02);
-      g.midEq.gain.setTargetAtTime(dsp.eqMid ?? 4, now, 0.02);
-      g.highMidEq.gain.setTargetAtTime(2, now, 0.02);
+      setParam(g.lowMidEq.gain, 2);
+      setParam(g.midEq.gain, dsp.eqMid ?? 4);
+      setParam(g.highMidEq.gain, 2);
     } else if (dsp.eqMode === '15band') {
-      g.lowMidEq.gain.setTargetAtTime(3.5, now, 0.02);
-      g.midEq.gain.setTargetAtTime(dsp.eqMid ?? 5, now, 0.02);
-      g.highMidEq.gain.setTargetAtTime(3.5, now, 0.02);
+      setParam(g.lowMidEq.gain, 3.5);
+      setParam(g.midEq.gain, dsp.eqMid ?? 5);
+      setParam(g.highMidEq.gain, 3.5);
     } else if (dsp.eqMode === 'parametric') {
-      g.lowMidEq.gain.setTargetAtTime(-2, now, 0.02);
-      g.midEq.gain.setTargetAtTime(dsp.eqMid ?? 6, now, 0.02);
-      g.highMidEq.gain.setTargetAtTime(3, now, 0.02);
+      setParam(g.lowMidEq.gain, -2);
+      setParam(g.midEq.gain, dsp.eqMid ?? 6);
+      setParam(g.highMidEq.gain, 3);
     } else {
-      g.lowMidEq.gain.setTargetAtTime(0, now, 0.02);
-      g.midEq.gain.setTargetAtTime(0, now, 0.02);
-      g.highMidEq.gain.setTargetAtTime(0, now, 0.02);
+      setParam(g.lowMidEq.gain, 0);
+      setParam(g.midEq.gain, 0);
+      setParam(g.highMidEq.gain, 0);
     }
 
-    // Channel routing matrix: monoDownmix, swapChannels, copyChannel, midSide, stereoEnhancer
     let ll = 1, rl = 0, lr = 0, rr = 1;
     if (dsp.monoDownmix) {
       ll = 0.5; rl = 0.5; lr = 0.5; rr = 0.5;
@@ -271,32 +295,108 @@ class AudioDspEngine {
       lr = (1 - wid) * 0.5;
       rr = (1 + wid) * 0.5;
     }
-    g.ll.gain.setTargetAtTime(ll, now, 0.02);
-    g.rl.gain.setTargetAtTime(rl, now, 0.02);
-    g.lr.gain.setTargetAtTime(lr, now, 0.02);
-    g.rr.gain.setTargetAtTime(rr, now, 0.02);
+    setParam(g.ll.gain, ll);
+    setParam(g.rl.gain, rl);
+    setParam(g.lr.gain, lr);
+    setParam(g.rr.gain, rr);
 
     const compPct = (dsp.compressor ?? 0) / 100;
     const expPct = (dsp.expander ?? 0) / 100;
     const gatePct = (dsp.noiseGate ?? 0) / 100;
-    g.compressor.threshold.setTargetAtTime((dsp.limiter ?? 0) < 0 ? dsp.limiter : -24 * compPct - gatePct * 18, now, 0.02);
-    g.compressor.ratio.setTargetAtTime(compPct > 0 || (dsp.limiter ?? 0) < 0 ? 1 + compPct * 11 : (expPct > 0 ? Math.max(1, 1 + expPct * 3) : 1), now, 0.02);
+    setParam(g.compressor.threshold, (dsp.limiter ?? 0) < 0 ? dsp.limiter : -24 * compPct - gatePct * 18);
+    setParam(g.compressor.ratio, compPct > 0 || (dsp.limiter ?? 0) < 0 ? 1 + compPct * 11 : (expPct > 0 ? Math.max(1, 1 + expPct * 3) : 1));
     if (dsp.declick) {
-      g.hpf.frequency.setTargetAtTime(Math.max(45, dsp.highPass ?? 20), now, 0.02);
+      setParam(g.hpf.frequency, Math.max(45, dsp.highPass ?? 20));
     }
 
     const delWet = (dsp.delay ?? 0) / 100;
-    g.delayWet.gain.setTargetAtTime(delWet * 0.65, now, 0.02);
+    if (delWet > 0 && !g.delay) {
+      g.delay = ctx.createDelay(1.5);
+      g.delay.delayTime.value = 0.24;
+      g.delayWet = ctx.createGain();
+      g.delayWet.gain.value = 0;
+      g.merger.connect(g.delay);
+      g.delay.connect(g.delayWet);
+      g.delayWet.connect(g.gainNode);
+    }
+    if (g.delayWet) setParam(g.delayWet.gain, delWet * 0.65);
 
     const revWet = Math.max((dsp.reverb ?? 0) / 100, (dsp.supermassive ?? 0) / 100);
-    if ((dsp.supermassive ?? 0) > 0 && !g.shimmerBuilt) {
-      g.reverb.buffer = createImpulseResponse(this.ctx, 3.8, 1.8, true);
+    const wantShimmer = (dsp.supermassive ?? 0) > 0;
+    if (revWet > 0 && !g.reverb) {
+      g.reverb = ctx.createConvolver();
+      g.reverb.buffer = createImpulseResponse(ctx, wantShimmer ? 3.8 : 2.0, wantShimmer ? 1.8 : 2.4, wantShimmer);
+      g.shimmerBuilt = wantShimmer;
+      g.reverbWet = ctx.createGain();
+      g.reverbWet.gain.value = 0;
+      g.merger.connect(g.reverb);
+      g.reverb.connect(g.reverbWet);
+      g.reverbWet.connect(g.gainNode);
+    } else if (wantShimmer && g.reverb && !g.shimmerBuilt) {
+      g.reverb.buffer = createImpulseResponse(ctx, 3.8, 1.8, true);
       g.shimmerBuilt = true;
     }
-    g.reverbWet.gain.setTargetAtTime(revWet * 0.75, now, 0.02);
+    if (g.reverbWet) setParam(g.reverbWet.gain, revWet * 0.75);
+  }
+
+  connectElement(clipId, mediaEl) {
+    if (!mediaEl || this.nodes.has(clipId)) return this.nodes.get(clipId) || null;
+    try {
+      const ctx = this.ensureContext();
+      let src = this.sourceNodes.get(mediaEl);
+      if (!src) {
+        src = ctx.createMediaElementSource(mediaEl);
+        this.sourceNodes.set(mediaEl, src);
+      } else {
+        try { src.disconnect(); } catch {}
+      }
+      const graph = this.buildDspNodes(ctx, this.masterGain, src, mediaEl);
+      this.nodes.set(clipId, graph);
+      return graph;
+    } catch {
+      return null;
+    }
+  }
+
+  disconnectClip(clipId) {
+    const g = this.nodes.get(clipId);
+    if (!g) return;
+    this.nodes.delete(clipId);
+    let srcShared = false;
+    for (const other of this.nodes.values()) {
+      if (other.src === g.src) { srcShared = true; break; }
+    }
+    if (!srcShared) {
+      try { g.src.disconnect(); } catch {}
+    }
+    try { g.gainNode?.disconnect(); } catch {}
+    try { g.delayWet?.disconnect(); } catch {}
+    try { g.reverbWet?.disconnect(); } catch {}
+  }
+
+  applyClipDsp(clip, effectiveGain = 1, muted = false) {
+    const g = this.nodes.get(clip.id);
+    if (!g || !this.ctx) return;
+    this.applyDspParams(this.ctx, g, clip, effectiveGain, muted);
   }
 
   sampleLevels() {
+    if (this.offlineAudioBuffer) {
+      const buf = this.offlineAudioBuffer;
+      const ch0 = buf.getChannelData(0);
+      const start = Math.max(0, Math.min(ch0.length - 129, Math.floor(this.offlineClockTime * buf.sampleRate)));
+      const freqs = new Uint8Array(64);
+      const wave = new Uint8Array(128);
+      let sum = 0;
+      for (let i = 0; i < 128; i += 1) {
+        const s = ch0[start + i] || 0;
+        wave[i] = Math.max(0, Math.min(255, Math.round((s * 0.5 + 0.5) * 255)));
+        sum += Math.abs(s);
+        if (i < 64) freqs[i] = Math.min(255, Math.round(Math.abs(s) * 320));
+      }
+      const avg = Math.min(1, sum / 128);
+      return { avg, bass: avg, freqs, wave };
+    }
     if (!this.analyser) return { avg: 0, bass: 0, freqs: new Uint8Array(64), wave: new Uint8Array(128) };
     this.analyser.getByteFrequencyData(this.freqData);
     this.analyser.getByteTimeDomainData(this.timeData);

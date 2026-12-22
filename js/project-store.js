@@ -170,7 +170,7 @@ export function saveProject(project) {
   project.updatedAt = Date.now();
   const serializable = {
     ...project,
-    mediaLibrary: project.mediaLibrary.map(({ objectUrl, element, thumbnailUrl, ...rest }) => rest),
+    mediaLibrary: project.mediaLibrary.map(({ objectUrl, element, thumbnailUrl, blob, ...rest }) => rest),
   };
   try {
     localStorage.setItem(`${PROJECT_PREFIX}${project.id}`, JSON.stringify(serializable));

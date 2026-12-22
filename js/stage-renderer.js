@@ -282,16 +282,56 @@ function computeClipEnvelope(clip, time) {
   return { localTime, alpha, offsetX, offsetY, scaleX, scaleY, rotBoost, extraBlur, clipMode, flashOverlay };
 }
 
+function createScratchCanvas(w = 1, h = 1) {
+  if (typeof document !== 'undefined') {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    return c;
+  }
+  return new OffscreenCanvas(w, h);
+}
+
 export class StageRenderer {
   constructor(canvas, getState, onNeedsRender = null) {
-    this.canvas = canvas;
-    this.ctx = canvas.getContext('2d');
+    this.canvas = canvas || null;
+    this.ctx = canvas ? canvas.getContext('2d') : null;
     this.getState = getState;
     this.onNeedsRender = onNeedsRender;
     this.pendingRenderFrame = null;
     this.mediaHost = null;
     this.trailMap = new Map();
     this.clipMediaCache = new Map(); // clipId -> { assetId, srcUrl, el, ... }
+    this.exportFrameOverrides = null;
+  }
+
+  setExportFrameOverrides(mapOrNull) {
+    this.exportFrameOverrides = mapOrNull || null;
+  }
+
+  clearForceMuted() {
+    for (const cached of this.clipMediaCache.values()) {
+      cached.forceMuted = false;
+    }
+  }
+
+  bindUnmuteOnGesture(cached, el) {
+    if (typeof window === 'undefined' || cached._unmuteBound) return;
+    cached._unmuteBound = true;
+    const retry = () => {
+      cached._unmuteBound = false;
+      window.removeEventListener('pointerdown', retry, true);
+      window.removeEventListener('keydown', retry, true);
+      if (!cached.forceMuted) return;
+      cached.forceMuted = false;
+      const { previewMuted = false, isPlaying = false } = this.getState?.() || {};
+      if (isPlaying && !previewMuted && el) {
+        el.muted = false;
+        audioEngine.ensureContext?.();
+      }
+    };
+    window.addEventListener('pointerdown', retry, { capture: true, passive: true });
+    window.addEventListener('keydown', retry, { capture: true, passive: true });
   }
 
   ensureMediaHost() {
@@ -466,10 +506,10 @@ export class StageRenderer {
       this.clipMediaCache.set(clip.id, cached);
       this.mountMediaElement(el);
       this.attachElementListeners(cached, el, asset);
-      if (connectAudio || audioEngine.ctx) audioEngine.connectElement(clip.id, el);
+      if (connectAudio || audioEngine.sourceNodes.has(el)) audioEngine.connectElement(clip.id, el);
     } else {
       this.mountMediaElement(cached.el);
-      if ((connectAudio || audioEngine.ctx) && !audioEngine.nodes.has(clip.id)) {
+      if ((connectAudio || audioEngine.sourceNodes.has(cached.el)) && !audioEngine.nodes.has(clip.id)) {
         audioEngine.connectElement(clip.id, cached.el);
       }
     }
@@ -482,9 +522,7 @@ export class StageRenderer {
       list = [];
       this.trailMap.set(clipId, list);
     }
-    const c = document.createElement('canvas');
-    c.width = 160;
-    c.height = 90;
+    const c = createScratchCanvas(160, 90);
     try {
       c.getContext('2d').drawImage(sourceEl, 0, 0, 160, 90);
       list.push(c);
@@ -560,7 +598,7 @@ export class StageRenderer {
     }
     if (clip.children) {
       this.buffers ??= [];
-      const buffer = this.buffers[depth] ??= document.createElement('canvas');
+      const buffer = this.buffers[depth] ??= createScratchCanvas(width, height);
       if (buffer.width !== width || buffer.height !== height) {buffer.width = width; buffer.height = height;}
       const inner = buffer.getContext('2d');
       inner.clearRect(0,0,width,height);
@@ -572,7 +610,7 @@ export class StageRenderer {
         if (child.sourceTrackMeta?.hidden || t < child.start || t >= child.start + child.duration) continue;
         let layerBuffer = layerBuffers.get(child.id);
         if (!layerBuffer) {
-          layerBuffer = document.createElement('canvas');
+          layerBuffer = createScratchCanvas(width, height);
           layerBuffers.set(child.id, layerBuffer);
         }
         if (layerBuffer.width !== width || layerBuffer.height !== height) {
@@ -610,10 +648,11 @@ export class StageRenderer {
       this.drawElementClip(ctx, clip, time, width, height, trackBlend);
       return;
     }
-    const el = asset?.type === 'video' ? this.getPlayableElement(clip, asset) : asset?.element;
+    const overrideFrame = this.exportFrameOverrides?.get(clip.id) || null;
+    const el = overrideFrame || (asset?.type === 'video' ? this.getPlayableElement(clip, asset) : asset?.element);
     if (!el) return;
     let drawableEl = el;
-    if (asset?.type === 'video' && el.readyState < 2) {
+    if (!overrideFrame && asset?.type === 'video' && el.readyState < 2) {
       const cached = this.clipMediaCache.get(clip.id);
       if (cached?.posterCanvas && cached.posterCanvas.width > 0) {
         drawableEl = cached.posterCanvas;
@@ -623,8 +662,8 @@ export class StageRenderer {
         return;
       }
     }
-    const srcW = asset.width || el.videoWidth || el.naturalWidth || drawableEl.width || width;
-    const srcH = asset.height || el.videoHeight || el.naturalHeight || drawableEl.height || height;
+    const srcW = asset.width || el.displayWidth || el.codedWidth || el.videoWidth || el.naturalWidth || drawableEl.width || width;
+    const srcH = asset.height || el.displayHeight || el.codedHeight || el.videoHeight || el.naturalHeight || drawableEl.height || height;
     if (!srcW || !srcH) return;
 
     const env = computeClipEnvelope(clip, time);
@@ -647,16 +686,19 @@ export class StageRenderer {
 
     ctx.save();
     if (env.clipMode) applyTransitionClip(ctx, env.clipMode, width, height);
-    ctx.globalCompositeOperation = clip.blendMode || trackBlend || 'source-over';
-    ctx.globalAlpha = Math.max(0, Math.min(1, env.alpha));
+    const blend = clip.blendMode || trackBlend || 'source-over';
+    if (blend !== 'source-over') ctx.globalCompositeOperation = blend;
+    if (env.alpha < 0.999) ctx.globalAlpha = Math.max(0, env.alpha);
     const baseFilter = buildClipCssFilter(clip, env.localTime);
     env.extraBlur += clip.focusBlur || 0;
-    ctx.filter = env.extraBlur > 0.2
-      ? `${baseFilter === 'none' ? '' : `${baseFilter} `}blur(${env.extraBlur.toFixed(1)}px)`
-      : baseFilter;
+    if (env.extraBlur > 0.2) {
+      ctx.filter = `${baseFilter === 'none' ? '' : `${baseFilter} `}blur(${env.extraBlur.toFixed(1)}px)`;
+    } else if (baseFilter !== 'none') {
+      ctx.filter = baseFilter;
+    }
     ctx.translate(posX, posY);
-    ctx.rotate(rad);
-    ctx.scale(env.scaleX, env.scaleY);
+    if (Math.abs(rad) > 0.0005) ctx.rotate(rad);
+    if (Math.abs(env.scaleX - 1) > 0.0005 || Math.abs(env.scaleY - 1) > 0.0005) ctx.scale(env.scaleX, env.scaleY);
 
     applyCrop(ctx,clip.crop,drawW,drawH);
     drawStyledVisual({
@@ -925,7 +967,8 @@ export class StageRenderer {
       }
     }
 
-    if (isPlaying && !previewMuted) {
+    const stageVisualizerMode = this.getState?.()?.stageVisualizerMode || 'none';
+    if (isPlaying && !previewMuted && stageVisualizerMode !== 'none') {
       audioEngine.ensureContext();
     }
 
@@ -933,7 +976,19 @@ export class StageRenderer {
       if (!clip.assetId) continue;
       const asset = assetMap.get(clip.assetId);
       if (!asset || (asset.type !== 'video' && asset.type !== 'audio')) continue;
-      const el = this.getPlayableElement(clip, asset, activeIds, isPlaying);
+      const { alpha, localTime } = computeClipEnvelope(clip, time);
+      const rawVol = evaluateKeyframes(clip.keyframes?.volume, localTime + (clip.motionOffset || 0), clip.volume ?? 1);
+      const kfVol = rawVol > 2 ? rawVol / 100 : rawVol;
+      const trackMuted = project.tracks?.[clip.track]?.muted;
+      const shouldMute = previewMuted || trackMuted || !!clip.muted || !isPlaying;
+      const effectiveGain = shouldMute ? 0 : Math.max(0, Math.min(2, kfVol * alpha * clip.parentGain));
+      const wantsWebAudio = !shouldMute && (
+        audioEngine.hasActiveDsp(clip)
+        || effectiveGain > 1.001
+        || stageVisualizerMode !== 'none'
+      );
+
+      const el = this.getPlayableElement(clip, asset, activeIds, wantsWebAudio);
       if (!el) continue;
 
       const isActive = time >= clip.start && time < clip.start + clip.duration;
@@ -944,21 +999,21 @@ export class StageRenderer {
       activeElements.add(el);
 
       const cached = this.clipMediaCache.get(clip.id);
-      const trackMuted = project.tracks?.[clip.track]?.muted;
-      const shouldMute = previewMuted || trackMuted || !!clip.muted || !isPlaying;
-      const { alpha, localTime } = computeClipEnvelope(clip, time);
-      const rawVol = evaluateKeyframes(clip.keyframes?.volume, localTime + (clip.motionOffset || 0), clip.volume ?? 1);
-      const kfVol = rawVol > 2 ? rawVol / 100 : rawVol;
-      const effectiveGain = shouldMute ? 0 : Math.max(0, Math.min(2, kfVol * alpha * clip.parentGain));
+      if (wantsWebAudio && !audioEngine.nodes.has(clip.id)) {
+        audioEngine.connectElement(clip.id, el);
+      }
+      if ((wantsWebAudio || audioEngine.sourceNodes.has(el)) && audioEngine.ctx?.state === 'suspended' && !shouldMute) {
+        audioEngine.ensureContext();
+      }
 
-      // Keep HTMLMediaElement audible only if Web Audio DSP isn't capturing it, otherwise route through audioEngine
+      // Keep HTMLMediaElement audible directly unless Web Audio DSP / >100% gain / visualizer owns this element
       if (audioEngine.nodes.has(clip.id)) {
         el.muted = Boolean(cached?.forceMuted);
         el.volume = 1;
         audioEngine.applyClipDsp(clip, effectiveGain, shouldMute || Boolean(cached?.forceMuted));
       } else {
         el.muted = shouldMute || Boolean(cached?.forceMuted);
-        el.volume = Math.min(1, effectiveGain);
+        el.volume = Math.max(0, Math.min(1, effectiveGain));
       }
 
       const pitchSt = clip.audioDsp?.pitch ?? 0;
@@ -1009,11 +1064,17 @@ export class StageRenderer {
 
       if (isPlaying) {
         if (cached) cached.playingPending = true;
-        if (drift > 0.45) seekElement(clampedTarget);
+        const seekThreshold = el.paused ? 0.12 : 0.45;
+        if ((el.ended && clampedTarget < rawMediaDur - 0.08) || drift > seekThreshold) {
+          seekElement(clampedTarget);
+        }
         if (el.paused && el.readyState >= 1) {
           el.play().catch((err) => {
             if (err?.name === 'NotAllowedError') {
-              if (cached) cached.forceMuted = true;
+              if (cached) {
+                cached.forceMuted = true;
+                this.bindUnmuteOnGesture(cached, el);
+              }
               el.muted = true;
               el.play().catch(() => {});
             }
@@ -1051,7 +1112,7 @@ export class StageRenderer {
     }
   }
 
-  renderFrameAt(time, targetCtx = this.ctx, width = this.canvas.width, height = this.canvas.height) {
+  renderFrameAt(time, targetCtx = this.ctx, width = this.canvas?.width || 1280, height = this.canvas?.height || 720) {
     const { project, stageVisualizerMode = 'none' } = this.getState();
     if (!project) return;
 

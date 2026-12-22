@@ -87,7 +87,7 @@ async function extractAudioWaveform(blob, barCount = 44) {
 export function hydrateMediaAsset(assetMeta, blob, onLateUpdate = null) {
   return new Promise((resolve) => {
     const url = URL.createObjectURL(blob);
-    const base = { ...assetMeta, objectUrl: url };
+    const base = { ...assetMeta, objectUrl: url, blob };
 
     if (assetMeta.type === 'image') {
       const img = new Image();

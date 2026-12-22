@@ -5,10 +5,20 @@
 
 const workBuffers = [];
 
+function createCanvas2d(w = 1, h = 1) {
+  if (typeof document !== 'undefined') {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    return c;
+  }
+  return new OffscreenCanvas(w, h);
+}
+
 function getWorkBuffer(w, h, sourceEl) {
   let buffer = workBuffers.find((item) => item.canvas !== sourceEl);
   if (!buffer) {
-    const canvas = document.createElement('canvas');
+    const canvas = createCanvas2d(w, h);
     buffer = { canvas, ctx: canvas.getContext('2d', { willReadFrequently: true }) };
     workBuffers.push(buffer);
   }

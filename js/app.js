@@ -730,13 +730,14 @@ function setPlaying(nextPlaying) {
   dom.btnPlayPause.setAttribute('aria-label', nextPlaying ? 'Pause' : 'Play');
 
   if (nextPlaying) {
-    audioEngine.ensureContext();
+    stageRenderer.clearForceMuted?.();
     const contentEnd = getContentDuration();
     if (contentEnd > 0 && state.currentTime >= contentEnd - 0.03)
       state.currentTime = startOf(workspaceRoot());
     const take = getSelectedClip();
     if (motionRecorder.active && take && state.currentTime >= startOf(take) + take.duration - 0.001)
       state.currentTime = startOf(take);
+    stageRenderer.syncMediaElements(state.project, state.currentTime, true, state.previewMuted);
     lastFrameTs = performance.now();
     const loop = (ts) => {
       if (!state.isPlaying) return;
@@ -2740,7 +2741,7 @@ function openExportModal() {
   const mime = pickSupportedWebmMime();
   const dur = getContentDuration();
   wrap.innerHTML = `
-    <p class="visual-tile-label">Exports directly in your browser using Canvas 2D + MediaRecorder (${mime || 'WebM'}). Duration: <strong>${dur.toFixed(1)}s</strong></p>
+    <p class="visual-tile-label">Fast offline WebCodecs + Web Audio render (${mime || 'WebM'}). Duration: <strong>${dur.toFixed(1)}s</strong></p>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
       <div><span class="prop-label">Resolution</span><select class="select-field" id="export-res"><option value="480">480p</option><option value="720" selected>720p HD</option><option value="1080">1080p Full HD</option></select></div>
       <div><span class="prop-label">Frame rate</span><select class="select-field" id="export-fps"><option value="24">24 fps</option><option value="30" selected>30 fps</option><option value="60">60 fps</option></select></div>
@@ -2749,7 +2750,7 @@ function openExportModal() {
     <div class="prop-row"><span id="export-status" class="prop-label">Ready to export</span><span id="export-pct" class="prop-val">0%</span></div>
     <div style="display:flex;gap:8px;justify-content:flex-end;" id="export-actions">
       <button type="button" class="ghost-btn" id="btn-export-cancel">Close</button>
-      <button type="button" class="primary-btn" id="btn-export-start" ${dur <= 0.05 || mime === null ? 'disabled' : ''}>Export WebM Video</button>
+      <button type="button" class="primary-btn" id="btn-export-start" ${dur <= 0.05 || (mime === null && typeof VideoEncoder === 'undefined') ? 'disabled' : ''}>Export WebM Video</button>
     </div>
   `;
 
@@ -2764,7 +2765,7 @@ function openExportModal() {
     controller = new AbortController();
     startBtn.disabled = true;
     setPlaying(false);
-    statusEl.textContent = 'Rendering video frames…';
+    statusEl.textContent = 'Rendering offline frames…';
     try {
       const result = await exportTimelineToWebm({
         project: state.project,
@@ -2774,13 +2775,18 @@ function openExportModal() {
         fps: Number(wrap.querySelector('#export-fps').value),
         aspectRatio: ASPECT_RATIOS[state.project.aspectRatio] || ASPECT_RATIOS['16:9'],
         signal: controller.signal,
-        onProgress: (p) => {
+        onProgress: (p, _t, label) => {
           const pct = Math.round(p * 100);
           bar.style.width = `${pct}%`;
           pctEl.textContent = `${pct}%`;
+          if (label) statusEl.textContent = label;
         },
       });
-      statusEl.textContent = `Export complete (${result.width}×${result.height}, ${(result.blob.size / 1024).toFixed(1)} KB)`;
+      const sizeStr = result.blob.size >= 1024 * 1024
+        ? `${(result.blob.size / (1024 * 1024)).toFixed(2)} MB`
+        : `${(result.blob.size / 1024).toFixed(1)} KB`;
+      const speedNote = result.elapsedSec ? ` in ${result.elapsedSec.toFixed(1)}s (${result.speedup.toFixed(1)}× speed)` : '';
+      statusEl.textContent = `Export complete${speedNote} — ${result.width}×${result.height}, ${sizeStr}`;
       const dlLink = document.createElement('a');
       dlLink.href = URL.createObjectURL(result.blob);
       dlLink.download = `${(state.project.title || 'ramu-video').replace(INVALID_TITLE_RE, '_')}.webm`;
