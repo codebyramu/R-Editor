@@ -133,7 +133,10 @@ class AudioDspEngine {
       extraFilter.type = 'allpass';
       const compressor = ctx.createDynamicsCompressor();
 
-      // Stereo Channel Routing Matrix (L->L, R->L, L->R, R->R) for Mono / Swap / Copy / Mid-Side / Stereo Enhancer
+      // Upmix mono sources to stereo speakers before ChannelSplitterNode (whose interpretation must remain 'discrete')
+      panner.channelCount = 2;
+      panner.channelCountMode = 'explicit';
+      panner.channelInterpretation = 'speakers';
       const splitter = ctx.createChannelSplitter(2);
       const merger = ctx.createChannelMerger(2);
       const ll = ctx.createGain();

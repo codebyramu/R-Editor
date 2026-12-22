@@ -39,14 +39,32 @@ function captureVideoFrame(videoEl) {
   }
 }
 
+function ensureHydrateHost() {
+  if (typeof document === 'undefined' || !document.body) return null;
+  let host = document.getElementById('media-hydrate-host');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'media-hydrate-host';
+    host.setAttribute('aria-hidden', 'true');
+    host.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0.001;pointer-events:none;overflow:hidden;z-index:-1;';
+    document.body.appendChild(host);
+  }
+  return host;
+}
+
 async function extractAudioWaveform(blob, barCount = 44) {
   const fallback = Array.from({ length: barCount }, (_, i) => Math.round(25 + 60 * Math.abs(Math.sin(i * 0.48) * Math.cos(i * 0.19))));
+  if (!blob || blob.size > 25 * 1024 * 1024) return fallback;
+  let ctx = null;
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return fallback;
-    const ctx = new AudioCtx();
+    ctx = new AudioCtx();
     const buf = await blob.arrayBuffer();
-    const decoded = await ctx.decodeAudioData(buf);
+    const decoded = await Promise.race([
+      ctx.decodeAudioData(buf),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 2000)),
+    ]);
     const channel = decoded.getChannelData(0);
     const step = Math.max(1, Math.floor(channel.length / barCount));
     const peaks = [];
@@ -58,14 +76,15 @@ async function extractAudioWaveform(blob, barCount = 44) {
       }
       peaks.push(Math.max(12, Math.min(96, Math.round(peak * 100))));
     }
-    ctx.close().catch(() => {});
     return peaks;
   } catch {
     return fallback;
+  } finally {
+    ctx?.close?.().catch(() => {});
   }
 }
 
-export function hydrateMediaAsset(assetMeta, blob) {
+export function hydrateMediaAsset(assetMeta, blob, onLateUpdate = null) {
   return new Promise((resolve) => {
     const url = URL.createObjectURL(blob);
     const base = { ...assetMeta, objectUrl: url };
@@ -93,9 +112,14 @@ export function hydrateMediaAsset(assetMeta, blob) {
 
     if (assetMeta.type === 'audio') {
       const audio = document.createElement('audio');
-      audio.preload = 'metadata';
+      audio.preload = 'auto';
+      let settled = false;
       const finishAudio = async (dur) => {
-        const waveform = await extractAudioWaveform(blob);
+        if (settled) return;
+        settled = true;
+        const waveform = Array.isArray(assetMeta.waveform) && assetMeta.waveform.length
+          ? assetMeta.waveform
+          : await extractAudioWaveform(blob);
         resolve({
           ...base,
           element: audio,
@@ -109,6 +133,7 @@ export function hydrateMediaAsset(assetMeta, blob) {
         finishAudio(dur);
       };
       audio.onerror = () => finishAudio(assetMeta.duration || 5);
+      setTimeout(() => finishAudio(assetMeta.duration || 5), 4000);
       audio.src = url;
       return;
     }
@@ -117,51 +142,80 @@ export function hydrateMediaAsset(assetMeta, blob) {
     video.preload = 'auto';
     video.muted = true;
     video.playsInline = true;
+    video.style.cssText = 'width:2px;height:2px;display:block;';
+    ensureHydrateHost()?.appendChild(video);
+
     let settled = false;
+    let resolvedAsset = null;
     let metaWidth = 0;
     let metaHeight = 0;
     let metaDuration = 0;
-    const finish = (thumb) => {
-      if (settled) return;
-      settled = true;
+    let firstFrameThumb = null;
+
+    const applyUpdate = (thumb) => {
       const rawDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : metaDuration;
       const dur = rawDur > 0 ? rawDur : (assetMeta.duration || 5);
-      const t = thumb || createThumbSvg(assetMeta.name, '#546bff', '#273ac1');
-      resolve({
-        ...base,
-        element: video,
-        width: video.videoWidth || metaWidth || 1280,
-        height: video.videoHeight || metaHeight || 720,
-        duration: dur,
-        thumbnailUrl: t,
-        filmstrip: [t],
-      });
+      const t = thumb || firstFrameThumb || createThumbSvg(assetMeta.name, '#546bff', '#273ac1');
+      if (!settled) {
+        settled = true;
+        resolvedAsset = {
+          ...base,
+          element: video,
+          width: video.videoWidth || metaWidth || 1280,
+          height: video.videoHeight || metaHeight || 720,
+          duration: dur,
+          thumbnailUrl: t,
+          filmstrip: [t],
+        };
+        resolve(resolvedAsset);
+      } else if (resolvedAsset) {
+        let changed = false;
+        if (video.videoWidth > 0 && resolvedAsset.width !== video.videoWidth) {
+          resolvedAsset.width = video.videoWidth;
+          resolvedAsset.height = video.videoHeight || resolvedAsset.height;
+          changed = true;
+        }
+        if (dur > 0 && Math.abs((resolvedAsset.duration || 0) - dur) > 0.1) {
+          resolvedAsset.duration = dur;
+          changed = true;
+        }
+        if ((thumb || firstFrameThumb) && resolvedAsset.thumbnailUrl?.startsWith('data:image/svg+xml')) {
+          const nextThumb = thumb || firstFrameThumb;
+          resolvedAsset.thumbnailUrl = nextThumb;
+          resolvedAsset.filmstrip = [nextThumb];
+          changed = true;
+        }
+        if (changed) onLateUpdate?.(resolvedAsset);
+      }
     };
+
     video.onloadedmetadata = () => {
       if (Number.isFinite(video.duration) && video.duration > 0) metaDuration = video.duration;
       if (video.videoWidth > 0) metaWidth = video.videoWidth;
       if (video.videoHeight > 0) metaHeight = video.videoHeight;
+      if (settled) applyUpdate(null);
     };
     video.onloadeddata = () => {
+      firstFrameThumb = captureVideoFrame(video) || firstFrameThumb;
       const target = Math.min(0.25, (video.duration || 1) / 4);
       if (target <= 0.01 || Math.abs((video.currentTime || 0) - target) <= 0.01) {
-        finish(captureVideoFrame(video));
+        applyUpdate(firstFrameThumb);
         return;
       }
       try {
         video.currentTime = target;
       } catch {
-        finish(captureVideoFrame(video));
+        applyUpdate(firstFrameThumb);
       }
     };
-    video.onseeked = () => finish(captureVideoFrame(video));
-    video.onerror = () => finish(null);
-    setTimeout(() => finish(video.readyState >= 2 ? captureVideoFrame(video) : null), 8000);
+    video.onseeked = () => applyUpdate(captureVideoFrame(video));
+    video.onerror = () => applyUpdate(null);
+    setTimeout(() => applyUpdate(video.readyState >= 2 ? captureVideoFrame(video) : null), 6000);
     video.src = url;
   });
 }
 
-export async function importLocalFile(file) {
+export async function importLocalFile(file, onLateUpdate = null) {
   const id = uid('asset');
   const type = classifyMime(file);
   const meta = {
@@ -173,20 +227,28 @@ export async function importLocalFile(file) {
     addedAt: Date.now(),
     duration: 5,
   };
-  const assetPromise = hydrateMediaAsset(meta, file);
-  saveMediaBlob(id, file, meta).catch(() => false);
-  return assetPromise;
+  const asset = await hydrateMediaAsset(meta, file, onLateUpdate);
+  if (file.size <= 1024 * 1024 * 1024) {
+    saveMediaBlob(id, file, { ...meta, duration: asset.duration, width: asset.width, height: asset.height }).catch(() => false);
+  }
+  return asset;
 }
 
-export async function restoreLibraryAssets(savedLibrary = []) {
-  const hydrated = [];
-  for (const meta of savedLibrary) {
+export async function restoreLibraryAssets(savedLibrary = [], onLateUpdate = null) {
+  return Promise.all(savedLibrary.map(async (meta) => {
     const record = await loadMediaBlob(meta.id);
     if (record?.blob) {
-      hydrated.push(await hydrateMediaAsset(meta, record.blob));
+      return hydrateMediaAsset(meta, record.blob, onLateUpdate);
     }
-  }
-  return hydrated;
+    const relinkThumb = createThumbSvg(`${meta.name} (Click to relink)`, '#664328', '#2a1a10');
+    return {
+      ...meta,
+      missingBlob: true,
+      element: null,
+      thumbnailUrl: relinkThumb,
+      filmstrip: [relinkThumb],
+    };
+  }));
 }
 
 export async function generateSampleVisualClip(preset = 'studio') {

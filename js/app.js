@@ -807,7 +807,7 @@ function createClipFromAsset(asset, preferredTrack = null, startTime = null) {
     blendMode: 'source-over',
     filterPreset: 'none',
     effectPreset: 'none',
-    volume: 100,
+    volume: 1,
     muted: false,
     speed: 1,
     fadeIn: 0,
@@ -928,20 +928,60 @@ function addTextClip(preset, { track = 'text', start = state.currentTime, x = 0,
   finishEdit();
 }
 
+function onAssetLateHydrated(asset) {
+  if (!asset) return;
+  let updatedClips = false;
+  const updateClipMeta = (clips) => {
+    for (const c of clips) {
+      if (c.assetId === asset.id) {
+        if ((c.sourceDuration || 0) <= 5.01 && asset.duration > 5.01) {
+          c.sourceDuration = asset.duration;
+          if (Math.abs(c.duration - 5) < 0.05 && (c.trimStart || 0) === 0 && (c.speed ?? 1) === 1) {
+            c.duration = asset.duration;
+          }
+          updatedClips = true;
+        }
+      }
+      if (c.children) updateClipMeta(c.children);
+    }
+  };
+  updateClipMeta(state.project?.clips || []);
+  if (state.activeLeftTab === 'media' && dom.drawerBody) renderLeftDrawer();
+  if (updatedClips && timeline) timeline.render();
+  if (stageRenderer && timeline) renderStageAndTime();
+  scheduleSave();
+}
+
 async function handleFilesImported(fileList) {
   const files = Array.from(fileList || []);
   if (!files.length) return;
+  const relinkTarget = state.relinkAssetId
+    ? state.project.mediaLibrary.find((a) => a.id === state.relinkAssetId)
+    : null;
+  state.relinkAssetId = null;
+
   for (const file of files) {
     try {
-      const asset = await importLocalFile(file);
-      state.project.mediaLibrary.push(asset);
+      const asset = await importLocalFile(file, onAssetLateHydrated);
+      if (relinkTarget && files.length === 1) {
+        Object.assign(relinkTarget, {
+          ...asset,
+          id: relinkTarget.id,
+          missingBlob: false,
+        });
+        showToast(`Relinked "${file.name}"`, 'success');
+      } else {
+        state.project.mediaLibrary.push(asset);
+      }
     } catch (err) {
       showToast(`Failed to import ${file.name}: ${err.message}`, 'error');
     }
   }
   renderLeftDrawer();
+  timeline.render();
+  renderStageAndTime();
   scheduleSave();
-  showToast(`Imported ${files.length} file(s)`, 'success');
+  if (!relinkTarget) showToast(`Imported ${files.length} file(s)`, 'success');
 }
 
 async function applyStarterTemplate(tpl) {
@@ -1226,7 +1266,7 @@ function detachAudioFromSelectedClip() {
     duration: clip.duration,
     sourceDuration: clip.sourceDuration,
     trimStart: clip.trimStart || 0,
-    volume: clip.volume ?? 100,
+    volume: clip.volume ?? 1,
     muted: false,
     speed: clip.speed ?? 1,
     fadeIn: clip.fadeIn || 0,
@@ -1329,19 +1369,31 @@ function renderLeftDrawer() {
       card.draggable = true;
       card.addEventListener('dragstart', (ev) => ev.dataTransfer.setData('text/ramu-asset-id', asset.id));
 
-      const durText = asset.type === 'image' ? '0:05' : formatTimecode(asset.duration || 5);
+      const durText = asset.missingBlob ? 'Relink' : asset.type === 'image' ? '0:05' : formatTimecode(asset.duration || 5);
       card.innerHTML = `
         <div class="media-thumb">
           <img src="${asset.thumbnailUrl}" alt="${asset.name}">
           <span class="media-dur-pill">${durText}</span>
-          <span class="media-check-dot">✓</span>
-          <button type="button" class="media-add-hover" title="Add to timeline">+</button>
+          <span class="media-check-dot">${asset.missingBlob ? '!' : '✓'}</span>
+          <button type="button" class="media-add-hover" title="${asset.missingBlob ? 'Relink local file' : 'Add to timeline'}">${asset.missingBlob ? '↻' : '+'}</button>
         </div>
         <div class="media-filename" title="${asset.name}">${asset.name}</div>
       `;
+      if (asset.missingBlob) {
+        card.title = 'Original file not cached — click to relink local file';
+        card.addEventListener('click', () => {
+          state.relinkAssetId = asset.id;
+          dom.fileInput.click();
+        });
+      }
       card.querySelector('.media-add-hover').addEventListener('click', (ev) => {
         ev.stopPropagation();
-        addAssetToTimeline(asset);
+        if (asset.missingBlob) {
+          state.relinkAssetId = asset.id;
+          dom.fileInput.click();
+        } else {
+          addAssetToTimeline(asset);
+        }
       });
       grid.appendChild(card);
     }
@@ -2611,19 +2663,58 @@ function openProjectsModal() {
     actions.className = 'home-card-actions';
     actions.innerHTML = '<button type="button" class="ghost-btn open-proj">Open project</button><button type="button" class="ghost-btn del-proj">Delete</button>';
     row.append(preview, info, actions);
-    row.querySelector('.open-proj').addEventListener('click', async () => {
-      const loaded = loadProjectById(item.id);
-      if (!loaded) return;
-      loaded.mediaLibrary = await restoreLibraryAssets(loaded.mediaLibrary || []);
-      state.rootId=null;state.multi.clear();state.key=null;motionRecorder.stop();state.workspaceMode='timeline';
-      state.project = loaded;
-      state.selectedClipId = null;
-      state.currentTime = 0;
-      history.clear();
-      saveProject(state.project);
-      enterEditor();
+    const openBtn = row.querySelector('.open-proj');
+    const triggerOpen = async () => {
+      if (openBtn.disabled) return;
+      openBtn.disabled = true;
+      const prevLabel = openBtn.textContent;
+      openBtn.textContent = 'Opening…';
+      try {
+        const loaded = loadProjectById(item.id);
+        if (!loaded) {
+          showToast('Saved project data was missing or corrupted.', 'error');
+          return;
+        }
+        const inMemoryMap = state.project?.id === item.id
+          ? new Map((state.project.mediaLibrary || []).filter((a) => a.element && !a.missingBlob).map((a) => [a.id, a]))
+          : new Map();
+        const toRestore = [];
+        const reused = [];
+        for (const meta of (loaded.mediaLibrary || [])) {
+          const cachedAsset = inMemoryMap.get(meta.id);
+          if (cachedAsset) reused.push(cachedAsset);
+          else toRestore.push(meta);
+        }
+        const restored = toRestore.length ? await restoreLibraryAssets(toRestore, onAssetLateHydrated) : [];
+        const byId = new Map([...reused, ...restored].map((a) => [a.id, a]));
+        loaded.mediaLibrary = (loaded.mediaLibrary || []).map((m) => byId.get(m.id)).filter(Boolean);
+
+        state.rootId = null;
+        state.multi.clear();
+        state.key = null;
+        motionRecorder.stop();
+        state.workspaceMode = 'timeline';
+        state.project = loaded;
+        state.selectedClipId = null;
+        state.currentTime = 0;
+        history.clear();
+        saveProject(state.project);
+        enterEditor();
+      } catch (err) {
+        showToast(`Could not open project: ${err.message}`, 'error');
+      } finally {
+        openBtn.disabled = false;
+        openBtn.textContent = prevLabel;
+      }
+    };
+    openBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      triggerOpen();
     });
-    row.querySelector('.del-proj').addEventListener('click', () => {
+    preview.style.cursor = 'pointer';
+    preview.addEventListener('click', triggerOpen);
+    row.querySelector('.del-proj').addEventListener('click', (ev) => {
+      ev.stopPropagation();
       deleteProjectById(item.id);
       openProjectsModal();
     });
@@ -3132,7 +3223,7 @@ async function initApp() {
   const activeId = getActiveProjectId();
   const saved = activeId ? loadProjectById(activeId) : null;
   if (saved) {
-    saved.mediaLibrary = await restoreLibraryAssets(saved.mediaLibrary || []);
+    saved.mediaLibrary = await restoreLibraryAssets(saved.mediaLibrary || [], onAssetLateHydrated);
     state.project = saved;
   } else {
     state.project = createEmptyProject('Untitled video', '16:9');

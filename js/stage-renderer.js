@@ -384,14 +384,16 @@ export class StageRenderer {
         asset.element.__ramuCacheEntry = entry;
         this.mountMediaElement(asset.element);
         this.attachElementListeners(entry, asset.element, asset);
-        audioEngine.disconnectClip(entry.clipId);
-        audioEngine.connectElement(entry.clipId, asset.element);
+        if (audioEngine.nodes.has(entry.clipId)) {
+          audioEngine.disconnectClip(entry.clipId);
+          audioEngine.connectElement(entry.clipId, asset.element);
+        }
         this.scheduleMediaRedraw();
       }
     });
   }
 
-  getPlayableElement(clip, asset) {
+  getPlayableElement(clip, asset, activeIds = null, connectAudio = false) {
     if (!asset?.element) return null;
     if (asset.type !== 'video' && asset.type !== 'audio') return asset.element;
     const srcUrl = asset.objectUrl || asset.element.currentSrc || asset.element.src;
@@ -402,8 +404,10 @@ export class StageRenderer {
       asset.element.__ramuCacheEntry = cached;
       this.mountMediaElement(asset.element);
       this.attachElementListeners(cached, asset.element, asset);
-      audioEngine.disconnectClip(clip.id);
-      audioEngine.connectElement(clip.id, asset.element);
+      if (audioEngine.nodes.has(clip.id)) {
+        audioEngine.disconnectClip(clip.id);
+        audioEngine.connectElement(clip.id, asset.element);
+      }
     }
     if (!cached || cached.assetId !== asset.id || cached.srcUrl !== srcUrl) {
       if (cached?.el) {
@@ -411,12 +415,13 @@ export class StageRenderer {
         audioEngine.disconnectClip(clip.id);
       }
 
-      // Reuse asset.element if no other active/cached clip currently needs it
+      // Reuse asset.element if no other active clip currently owns it
       let ownerToReclaim = null;
       let elementInUse = false;
       for (const [otherId, entry] of this.clipMediaCache.entries()) {
         if (otherId !== clip.id && entry.el === asset.element) {
-          if (entry.el.paused && !entry.playingPending) {
+          const otherActive = activeIds ? activeIds.has(otherId) : (!entry.el.paused || entry.playingPending);
+          if (!otherActive) {
             ownerToReclaim = otherId;
           } else {
             elementInUse = true;
@@ -461,9 +466,12 @@ export class StageRenderer {
       this.clipMediaCache.set(clip.id, cached);
       this.mountMediaElement(el);
       this.attachElementListeners(cached, el, asset);
-      audioEngine.connectElement(clip.id, el);
+      if (connectAudio || audioEngine.ctx) audioEngine.connectElement(clip.id, el);
     } else {
       this.mountMediaElement(cached.el);
+      if ((connectAudio || audioEngine.ctx) && !audioEngine.nodes.has(clip.id)) {
+        audioEngine.connectElement(clip.id, cached.el);
+      }
     }
     return cached.el;
   }
@@ -868,9 +876,16 @@ export class StageRenderer {
       if (!el || el.error) continue;
       if (getEffectStack(clip).includes('frameFreeze')) continue;
 
-      if (el.seeking || el.readyState < 2) {
+      if (el.readyState >= 1 && el.seeking) {
         if (!cached.stalledSince) cached.stalledSince = now;
-        if (asset.type === 'video' && now - cached.stalledSince < 2500) {
+        if (asset.type === 'video' && now - cached.stalledSince < 1200) {
+          return currentTime;
+        }
+        continue;
+      }
+      if (el.readyState < 2) {
+        if (!cached.stalledSince) cached.stalledSince = now;
+        if (asset.type === 'video' && el.readyState >= 1 && now - cached.stalledSince < 1200) {
           return currentTime;
         }
         continue;
@@ -897,13 +912,28 @@ export class StageRenderer {
 
   syncMediaElements(project, time, isPlaying, previewMuted) {
     const assetMap = new Map(project.mediaLibrary.map((a) => [a.id, a]));
-    const activeIds = new Set();
+    const activeClips = this.flattenActiveClips(project.clips, time, false, 1, time, false, project.tracks || {});
+    const activeIds = new Set(activeClips.map((c) => c.id));
+    const activeElements = new Set();
 
-    for (const clip of this.flattenActiveClips(project.clips, time, false, 1, time, false, project.tracks || {})) {
+    // Mark inactive entries before reclaiming elements so split clips hand off seamlessly without pause/reload
+    for (const [clipId, cached] of this.clipMediaCache.entries()) {
+      if (!activeIds.has(clipId)) {
+        cached.playingPending = false;
+        cached.forceMuted = false;
+        cached.stalledSince = 0;
+      }
+    }
+
+    if (isPlaying && !previewMuted) {
+      audioEngine.ensureContext();
+    }
+
+    for (const clip of activeClips) {
       if (!clip.assetId) continue;
       const asset = assetMap.get(clip.assetId);
       if (!asset || (asset.type !== 'video' && asset.type !== 'audio')) continue;
-      const el = this.getPlayableElement(clip, asset);
+      const el = this.getPlayableElement(clip, asset, activeIds, isPlaying);
       if (!el) continue;
 
       const isActive = time >= clip.start && time < clip.start + clip.duration;
@@ -911,13 +941,14 @@ export class StageRenderer {
         if (!el.paused) el.pause();
         continue;
       }
-      activeIds.add(clip.id);
+      activeElements.add(el);
 
       const cached = this.clipMediaCache.get(clip.id);
       const trackMuted = project.tracks?.[clip.track]?.muted;
       const shouldMute = previewMuted || trackMuted || !!clip.muted || !isPlaying;
       const { alpha, localTime } = computeClipEnvelope(clip, time);
-      const kfVol = evaluateKeyframes(clip.keyframes?.volume, localTime + (clip.motionOffset || 0), clip.volume ?? 1);
+      const rawVol = evaluateKeyframes(clip.keyframes?.volume, localTime + (clip.motionOffset || 0), clip.volume ?? 1);
+      const kfVol = rawVol > 2 ? rawVol / 100 : rawVol;
       const effectiveGain = shouldMute ? 0 : Math.max(0, Math.min(2, kfVol * alpha * clip.parentGain));
 
       // Keep HTMLMediaElement audible only if Web Audio DSP isn't capturing it, otherwise route through audioEngine
@@ -1007,15 +1038,12 @@ export class StageRenderer {
 
     for (const [clipId, cached] of this.clipMediaCache.entries()) {
       if (!activeIds.has(clipId)) {
-        cached.playingPending = false;
-        cached.forceMuted = false;
-        cached.stalledSince = 0;
-        if (cached.el && !cached.el.paused) cached.el.pause();
+        if (cached.el && !activeElements.has(cached.el) && !cached.el.paused) cached.el.pause();
       }
       if (!knownClipIds.has(clipId)) {
         if (cached.el) {
           cached.el.__ramuCacheEntry = null;
-          if (cached.el.parentNode === this.mediaHost) cached.el.remove();
+          if (cached.el.parentNode === this.mediaHost && !activeElements.has(cached.el)) cached.el.remove();
         }
         audioEngine.disconnectClip(clipId);
         this.clipMediaCache.delete(clipId);

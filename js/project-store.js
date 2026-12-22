@@ -44,12 +44,21 @@ function openDb() {
 
 export async function saveMediaBlob(id, blob, meta = {}) {
   const db = await openDb();
-  if (!db) return;
+  if (!db) return false;
   return new Promise((resolve) => {
-    const tx = db.transaction(STORE_MEDIA, 'readwrite');
-    tx.objectStore(STORE_MEDIA).put({ id, blob, meta, savedAt: Date.now() });
-    tx.oncomplete = () => resolve(true);
-    tx.onerror = () => resolve(false);
+    let settled = false;
+    const done = (val) => { if (!settled) { settled = true; resolve(val); } };
+    const timer = setTimeout(() => done(false), 15000);
+    try {
+      const tx = db.transaction(STORE_MEDIA, 'readwrite');
+      tx.objectStore(STORE_MEDIA).put({ id, blob, meta, savedAt: Date.now() });
+      tx.oncomplete = () => { clearTimeout(timer); done(true); };
+      tx.onerror = () => { clearTimeout(timer); done(false); };
+      tx.onabort = () => { clearTimeout(timer); done(false); };
+    } catch {
+      clearTimeout(timer);
+      done(false);
+    }
   });
 }
 
@@ -57,21 +66,37 @@ export async function loadMediaBlob(id) {
   const db = await openDb();
   if (!db) return null;
   return new Promise((resolve) => {
-    const tx = db.transaction(STORE_MEDIA, 'readonly');
-    const req = tx.objectStore(STORE_MEDIA).get(id);
-    req.onsuccess = () => resolve(req.result || null);
-    req.onerror = () => resolve(null);
+    let settled = false;
+    const done = (val) => { if (!settled) { settled = true; resolve(val); } };
+    const timer = setTimeout(() => done(null), 5000);
+    try {
+      const tx = db.transaction(STORE_MEDIA, 'readonly');
+      const req = tx.objectStore(STORE_MEDIA).get(id);
+      req.onsuccess = () => { clearTimeout(timer); done(req.result || null); };
+      req.onerror = () => { clearTimeout(timer); done(null); };
+      tx.onabort = () => { clearTimeout(timer); done(null); };
+    } catch {
+      clearTimeout(timer);
+      done(null);
+    }
   });
 }
 
 export async function deleteMediaBlob(id) {
   const db = await openDb();
-  if (!db) return;
+  if (!db) return false;
   return new Promise((resolve) => {
-    const tx = db.transaction(STORE_MEDIA, 'readwrite');
-    tx.objectStore(STORE_MEDIA).delete(id);
-    tx.oncomplete = () => resolve(true);
-    tx.onerror = () => resolve(false);
+    let settled = false;
+    const done = (val) => { if (!settled) { settled = true; resolve(val); } };
+    try {
+      const tx = db.transaction(STORE_MEDIA, 'readwrite');
+      tx.objectStore(STORE_MEDIA).delete(id);
+      tx.oncomplete = () => done(true);
+      tx.onerror = () => done(false);
+      tx.onabort = () => done(false);
+    } catch {
+      done(false);
+    }
   });
 }
 
