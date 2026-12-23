@@ -72,9 +72,9 @@ class FallbackDomVideoCursor {
     this.video.muted = true;
     this.video.playsInline = true;
     this.video.preload = 'auto';
-    this.video.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0.001;pointer-events:none;z-index:-1;';
-    const host = document.getElementById('media-hydrate-host') || document.body;
-    host?.appendChild(this.video);
+    // Non-occluded compositor-active box so Chromium updates GPU video texture cleanly after seeks
+    this.video.style.cssText = 'position:fixed;left:0;top:0;width:64px;height:36px;opacity:0.002;pointer-events:none;z-index:9999;';
+    document.body?.appendChild(this.video);
     this.video.src = asset.objectUrl || asset.element?.currentSrc || asset.element?.src || '';
     this.scratch = document.createElement('canvas');
     this.scratchCtx = this.scratch.getContext('2d');
@@ -111,10 +111,18 @@ class FallbackDomVideoCursor {
         const finish = () => {
           if (settled) return;
           settled = true;
-          this.video.removeEventListener('seeked', finish);
+          this.video.removeEventListener('seeked', onSeeked);
           resolve();
         };
-        this.video.addEventListener('seeked', finish);
+        const onSeeked = () => {
+          if (typeof this.video.requestVideoFrameCallback === 'function') {
+            this.video.requestVideoFrameCallback(() => finish());
+            setTimeout(finish, 60);
+          } else {
+            requestAnimationFrame(() => finish());
+          }
+        };
+        this.video.addEventListener('seeked', onSeeked);
         setTimeout(finish, 2500);
         try { this.video.currentTime = clamped; } catch { finish(); }
       });
@@ -521,10 +529,10 @@ async function exportViaWebCodecs({
     // Skip parsing audio-only files or < 90MB audio-only tracks; decodeAudioData handles those directly
     const needsMp4Index = info.isVideo || (info.isAudio && asset.blob.size > 90 * 1024 * 1024);
     if (!needsMp4Index) continue;
-    const tracks = await parseMp4Tracks(asset.blob, { maxEndSec: info.maxEndSec, deadlineMs: 5000 }).catch(() => null);
+    const tracks = await parseMp4Tracks(asset.blob, { maxEndSec: info.maxEndSec, deadlineMs: 30000 }).catch(() => null);
     if (tracks) {
       mp4TrackCache.set(asset.id, tracks);
-      if (tracks.video) {
+      if (tracks.video?.samples?.length) {
         const vdSup = await VideoDecoder.isConfigSupported(tracks.video.config).catch(() => ({ supported: false }));
         mp4VideoSupportMap.set(asset.id, vdSup.supported);
       }

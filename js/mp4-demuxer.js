@@ -151,7 +151,7 @@ function parseStsd(bytes, payloadStart, end) {
   return null;
 }
 
-function parseTrack(moovBytes, trakBox) {
+function parseTrack(moovBytes, trakBox, maxEndSec = Infinity) {
   const view = new DataView(moovBytes.buffer, moovBytes.byteOffset, moovBytes.byteLength);
   const tkhd = findBox(moovBytes, trakBox.payloadStart, trakBox.end, 'tkhd');
   const mdia = findBox(moovBytes, trakBox.payloadStart, trakBox.end, 'mdia');
@@ -192,8 +192,28 @@ function parseTrack(moovBytes, trakBox) {
   const ctts = findBox(moovBytes, stbl.payloadStart, stbl.end, 'ctts');
   const stss = findBox(moovBytes, stbl.payloadStart, stbl.end, 'stss');
 
-  const sampleCount = stsz ? view.getUint32(stsz.payloadStart + 8, false) : 0;
-  if (sampleCount > 0 && stts && stsc && (stco || co64)) {
+  const rawSampleCount = stsz ? view.getUint32(stsz.payloadStart + 8, false) : 0;
+  if (rawSampleCount > 0 && stts && stsc && (stco || co64)) {
+    // Bound sample parsing by maxEndSec (+10s cushion) so multi-hour MP4s index in ~15ms instead of seconds
+    const sttsCount = view.getUint32(stts.payloadStart + 4, false);
+    const maxTs = Number.isFinite(maxEndSec) ? (maxEndSec + 10) * timescale : Infinity;
+    let sampleCount = rawSampleCount;
+    if (Number.isFinite(maxTs)) {
+      let scanIdx = 0;
+      let scanDts = 0;
+      for (let i = 0; i < sttsCount && scanIdx < rawSampleCount; i += 1) {
+        const cnt = view.getUint32(stts.payloadStart + 8 + i * 8, false);
+        const delta = view.getUint32(stts.payloadStart + 12 + i * 8, false);
+        if (delta > 0 && scanDts + cnt * delta >= maxTs) {
+          const remain = Math.max(1, Math.ceil((maxTs - scanDts) / delta)) + 30;
+          sampleCount = Math.min(rawSampleCount, scanIdx + remain);
+          break;
+        }
+        scanDts += cnt * delta;
+        scanIdx += cnt;
+      }
+    }
+
     const constSize = view.getUint32(stsz.payloadStart + 4, false);
     const sizes = new Uint32Array(sampleCount);
     if (constSize > 0) {
@@ -204,7 +224,6 @@ function parseTrack(moovBytes, trakBox) {
 
     const dts = new Float64Array(sampleCount);
     const durs = new Float64Array(sampleCount);
-    const sttsCount = view.getUint32(stts.payloadStart + 4, false);
     let idx = 0;
     let curDts = 0;
     for (let i = 0; i < sttsCount && idx < sampleCount; i += 1) {
@@ -394,13 +413,32 @@ function parseMoof(moofBytes, moofFileStart, trackMap, trexDefaults) {
 export async function parseMp4Tracks(blob, opts = {}) {
   if (!blob || blob.size < 16) return null;
   const maxEndSec = Number.isFinite(opts.maxEndSec) ? opts.maxEndSec : Infinity;
-  const deadline = performance.now() + (opts.deadlineMs || 5000);
+  const deadline = performance.now() + (opts.deadlineMs || 30000);
   const headerProbe = new Uint8Array(await blob.slice(0, Math.min(32, blob.size)).arrayBuffer());
   if (readFourCC(headerProbe, 4) !== 'ftyp') return null;
 
   let pos = 0;
   let moovBytes = null;
-  const moofLocations = [];
+  let trackMap = null;
+  let trexDefaults = null;
+  let tracks = [];
+  let firstPtsUs = null;
+  const maxEndUs = Number.isFinite(maxEndSec) ? (maxEndSec + 4.0) * 1_000_000 : Infinity;
+  const deferredMoofs = [];
+
+  const ensureMoovParsed = () => {
+    if (!moovBytes || trackMap) return;
+    trackMap = new Map();
+    const topBoxes = iterBoxes(moovBytes, 8, moovBytes.length);
+    for (const box of topBoxes) {
+      if (box.type === 'trak') {
+        const track = parseTrack(moovBytes, box, maxEndSec);
+        if (track) trackMap.set(track.trackId, track);
+      }
+    }
+    tracks = [...trackMap.values()];
+    trexDefaults = parseTrexDefaults(moovBytes, 8, moovBytes.length);
+  };
 
   while (pos + 8 <= blob.size) {
     if (moovBytes && performance.now() > deadline) break;
@@ -421,32 +459,35 @@ export async function parseMp4Tracks(blob, opts = {}) {
 
     if (type === 'moov' && !moovBytes) {
       moovBytes = new Uint8Array(await blob.slice(pos, pos + size).arrayBuffer());
+      ensureMoovParsed();
+      // If standard non-fragmented MP4 already populated video samples, no need to scan further boxes
+      if (tracks.some((t) => t.kind === 'video' && t.samples.length > 0)) break;
     } else if (type === 'moof') {
-      moofLocations.push({ start: pos, size });
-      if (moovBytes && Number.isFinite(maxEndSec) && moofLocations.length > 4000) break;
+      if (moovBytes) {
+        ensureMoovParsed();
+        const moofBytes = new Uint8Array(await blob.slice(pos, pos + size).arrayBuffer());
+        parseMoof(moofBytes, pos, trackMap, trexDefaults);
+        const vid = tracks.find((t) => t.kind === 'video' && t.samples.length > 0);
+        if (vid) {
+          if (firstPtsUs === null) firstPtsUs = vid.samples[0].ptsUs;
+          if (Number.isFinite(maxEndUs) && vid.samples[vid.samples.length - 1].ptsUs - firstPtsUs >= maxEndUs) {
+            break;
+          }
+        }
+      } else {
+        deferredMoofs.push({ start: pos, size });
+      }
     }
     pos += size;
   }
 
   if (!moovBytes) return null;
-  const trackMap = new Map();
-  const topBoxes = iterBoxes(moovBytes, 8, moovBytes.length);
-  for (const box of topBoxes) {
-    if (box.type === 'trak') {
-      const track = parseTrack(moovBytes, box);
-      if (track) trackMap.set(track.trackId, track);
-    }
-  }
-
-  const tracks = [...trackMap.values()];
+  ensureMoovParsed();
   if (tracks.length === 0) return null;
 
-  const needsFragments = tracks.some((t) => t.samples.length === 0) && moofLocations.length > 0;
+  const needsFragments = tracks.some((t) => t.samples.length === 0) && deferredMoofs.length > 0;
   if (needsFragments) {
-    const trexDefaults = parseTrexDefaults(moovBytes, 8, moovBytes.length);
-    const maxEndUs = Number.isFinite(maxEndSec) ? (maxEndSec + 2.0) * 1_000_000 : Infinity;
-    let firstPtsUs = null;
-    for (const loc of moofLocations) {
+    for (const loc of deferredMoofs) {
       if (performance.now() > deadline) break;
       const moofBytes = new Uint8Array(await blob.slice(loc.start, loc.start + loc.size).arrayBuffer());
       parseMoof(moofBytes, loc.start, trackMap, trexDefaults);

@@ -1,4 +1,4 @@
-import { CURVE_PRESETS, CURVE_PRESET_LIST, INTERPOLATION_MODES, EASING_DIRECTIONS, evaluateEasing } from './animations-engine.js';
+import { CURVE_PRESETS, CURVE_PRESET_LIST, INTERPOLATION_MODES, EASING_DIRECTIONS, evaluateEasing, KEYFRAME_PRESETS, applyKeyframePreset, clearClipKeyframes } from './animations-engine.js';
 import { motionProperties, cameraProps, valueAt, setKey } from './composition.js';
 
 function node(tag, cls, text) {
@@ -72,6 +72,26 @@ export function renderMotionWorkspace({
     });
   if (parent) button(toolbar, '↑ Parent', () => open(parent));
   toolbar.append(node('strong', 'motion-clip-title', root.label || 'Clip'));
+  const kfTarget = target || root;
+  const presetSel = node('select', 'motion-select');
+  presetSel.title = `Apply one of ${KEYFRAME_PRESETS.length} predefined keyframe presets`;
+  presetSel.add(new Option(`✦ Keyframe Presets (${KEYFRAME_PRESETS.length})`, ''));
+  for (const p of KEYFRAME_PRESETS) presetSel.add(new Option(p.label, p.id));
+  presetSel.value = kfTarget.activeKeyframePreset || '';
+  presetSel.onchange = () => {
+    if (!presetSel.value) return;
+    history();
+    applyKeyframePreset(kfTarget, presetSel.value);
+    save();
+  };
+  toolbar.append(presetSel);
+  if (kfTarget.keyframes && Object.keys(kfTarget.keyframes).length) {
+    button(toolbar, 'Clear Keys', () => {
+      history();
+      clearClipKeyframes(kfTarget);
+      save();
+    });
+  }
   if (state.camera)
     toolbar.append(node('span', 'motion-camera-hint', '3D POV · keyframe camera and layer depth'));
   if (state.camera) {

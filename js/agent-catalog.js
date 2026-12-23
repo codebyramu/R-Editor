@@ -20,6 +20,8 @@ import {
   OUTRO_PRESETS,
   INTERPOLATION_MODES,
   CURVE_PRESET_LIST,
+  KEYFRAME_PRESETS,
+  KEYFRAME_PRESET_CATEGORIES,
 } from './animations-engine.js';
 import {
   EMOJI_CATEGORIES,
@@ -122,6 +124,8 @@ export function getFullCapabilityCatalog() {
     animInPresets: INTRO_PRESETS,
     animLoopPresets: LOOP_PRESETS,
     animOutPresets: OUTRO_PRESETS,
+    keyframePresets: KEYFRAME_PRESETS.map(({ id, label, category, description }) => ({ id, label, category, description })),
+    keyframePresetCategories: KEYFRAME_PRESET_CATEGORIES,
     interpolationModes: INTERPOLATION_MODES,
     curvePresets: CURVE_PRESET_LIST,
     emojiCategories: EMOJI_CATEGORIES.map(({ id, label }) => ({ id, label })),
@@ -175,6 +179,9 @@ export function searchCatalog({ category = 'all', query = '', limit = 30 } = {})
   }
   for (const a of OUTRO_PRESETS) {
     if (a.id !== 'none') pushEntry('animOut', a.id, a.label, 'animations', { slot: 'out' });
+  }
+  for (const kp of KEYFRAME_PRESETS) {
+    pushEntry('keyframes', kp.id, kp.label, kp.category || 'keyframes', { description: kp.description });
   }
   for (const c of CURVE_PRESET_LIST) {
     pushEntry('curves', c.id, c.label, 'animations', { mode: c.mode, dir: c.dir });
@@ -237,7 +244,7 @@ export function searchCatalog({ category = 'all', query = '', limit = 30 } = {})
     if (catFilter !== 'all') {
       const catMatch = item.catalog.toLowerCase() === catFilter
         || item.category.toLowerCase() === catFilter
-        || (catFilter === 'animations' && ['animIn', 'animLoop', 'animOut', 'curves'].includes(item.catalog))
+        || (catFilter === 'animations' && ['animIn', 'animLoop', 'animOut', 'curves', 'keyframes'].includes(item.catalog))
         || (catFilter === 'elements' && ['emojis', 'callouts', 'starterIntros', 'rawrIntros'].includes(item.catalog))
         || (catFilter === 'text' && ['textStyles', 'textTemplates', 'fonts'].includes(item.catalog))
         || (catFilter === 'audio' && ['sfx', 'audioDsp', 'audioEq', 'visualizers', 'contentMusic'].includes(item.catalog))
@@ -563,10 +570,11 @@ You operate directly on the live multi-track timeline using structured tool call
 - **Effects (${EFFECTS.length - 1} across ${EFFECT_CATEGORIES.length - 1} categories)**: e.g. \`glowOutlineOnly\` (transparent interior, ONLY glowing edges & borders — overlays cleanly over an underlying clip!), \`hollowBorderGlow\` (transparent interior, ONLY glowing outer border frame), \`neonGlow\`, \`edgeGlow\`, \`outline\`, \`blur\`, \`gaussianBlur\`, \`vignette\`, \`glow\`, \`bloom\`, \`filmGrain\`, \`chromatic\`, \`rgbSplit\`, \`vhs\`, \`sharpen\`, \`greenScreen\`, \`letterbox\`, \`cameraShake\`, \`wiggle\`. Call \`search_catalog\` for exact IDs!
 - **Filters (${FILTERS.length - 1} across ${FILTER_CATEGORIES.length - 1} categories)**: e.g. \`cinematic\`, \`orangeTeal\`, \`filmic\`, \`film35mm\`, \`noir\`, \`moody\`, \`goldenHour\`, \`vibrantVlogger\`, \`retro\`, \`bw1\`, \`cyberpunk\`. Call \`search_catalog\` for exact IDs!
 - **Transitions (${TRANSITIONS.length - 1} across ${TRANSITION_CATEGORIES.length - 1} categories)**: e.g. \`crossfade\`, \`crossBlur\`, \`fadeBlack\`, \`fadeWhite\`, \`hardWipeLeft\`, \`softWipeRight\`, \`zoomInTr\`, \`whipPanTr\`, \`rgbSplitTr\`, \`flashTr\`, \`lightLeakTr\`. Call \`search_catalog\` for exact IDs!
-- **Animations**:
+- **Animations & Keyframes**:
   - In: ${animInList}
   - Loop: ${animLoopList}
   - Out: ${animOutList}
+  - **${KEYFRAME_PRESETS.length} Predefined Keyframe Presets**: e.g. \`kf_slideInLeft\`, \`kf_slideInRight\`, \`kf_whipInLeft\`, \`kf_slideWiggleLeft\`, \`kf_slideWiggleRight\`, \`kf_kenBurnsIn\`, \`kf_crashZoomIn\`, \`kf_punchZoom\`, \`kf_popIn\`, \`kf_wiggleLoop\`, \`kf_impactShake\`, \`kf_bounceDrop\`, \`kf_spinIn360\`, \`kf_heistEntry\`, \`kf_montageSlam\`, \`kf_cinematicRise\`. Call \`search_catalog\` with \`category: "keyframes"\` and apply with \`set_speed_and_animation({ keyframePreset })\`!
   - 13 Interpolation modes & 6 curve presets (\`Smooth\`, \`Even\`, \`Fast Start\`, \`Slow Start\`, \`Punch\`, \`Bounce\`).
 - **Audio DSP, EQ & SFX**:
   - DSP params: \`volume\` (0..200%), \`gain\` (-24..24 dB), \`pan\` (-100..100), \`bass\` (-18..18 dB), \`treble\` (-18..18 dB), \`highPass\` (20..2000 Hz), \`lowPass\` (500..20000 Hz), \`compressor\` (0..100%), \`aiNoiseReduction\` (0..100%), \`reverb\` (0..100%).

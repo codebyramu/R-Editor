@@ -12,6 +12,10 @@ import {
   INTRO_PRESETS,
   LOOP_PRESETS,
   OUTRO_PRESETS,
+  KEYFRAME_PRESETS,
+  KEYFRAME_PRESET_CATEGORIES,
+  applyKeyframePreset,
+  clearClipKeyframes,
 } from './animations-engine.js';
 import {
   TRANSITIONS,
@@ -388,6 +392,85 @@ export function renderTransitionsDrawer({ body, state, clip, commitHistory, rend
 
 export function renderAnimationsPanel({ body, clip, commitHistory, onUpdate, buildRangeControl }) {
   body.innerHTML = '';
+
+  // 1. 62 Predefined Keyframe Presets (searchable + category-filtered, writes real clip.keyframes)
+  const kfSection = document.createElement('div');
+  kfSection.className = 'content-group-box';
+  const hasKf = clip.keyframes && Object.values(clip.keyframes).some((arr) => Array.isArray(arr) && arr.length);
+  kfSection.innerHTML = `
+    <div class="section-header-row">
+      <span>Keyframe Presets (${KEYFRAME_PRESETS.length})</span>
+      ${hasKf ? '<button type="button" class="mini-pill-btn" id="btn-clear-kf-presets" title="Clear generated keyframes">Clear</button>' : ''}
+    </div>
+    <div class="search-box" style="margin-bottom:6px;">
+      <span>🔍</span>
+      <input type="text" id="kf-preset-search" placeholder="Search ${KEYFRAME_PRESETS.length} keyframe presets (slide, zoom, wiggle…)">
+    </div>
+    <div class="filter-pills" id="kf-cat-pills" style="gap:4px;margin-bottom:6px;"></div>
+    <div class="tile-grid-2" id="kf-preset-grid" style="max-height:260px;overflow-y:auto;"></div>
+  `;
+
+  let kfQuery = '';
+  let kfCat = 'all';
+  const pillsRow = kfSection.querySelector('#kf-cat-pills');
+  const kfGrid = kfSection.querySelector('#kf-preset-grid');
+  kfSection.querySelector('#btn-clear-kf-presets')?.addEventListener('click', () => {
+    commitHistory();
+    clearClipKeyframes(clip);
+    renderAnimationsPanel({ body, clip, commitHistory, onUpdate, buildRangeControl });
+    onUpdate();
+  });
+
+  const renderKfGrid = () => {
+    kfGrid.innerHTML = '';
+    const filtered = KEYFRAME_PRESETS.filter((p) => {
+      if (kfCat !== 'all' && p.category !== kfCat) return false;
+      if (kfQuery && !`${p.label} ${p.description} ${p.id}`.toLowerCase().includes(kfQuery)) return false;
+      return true;
+    });
+    for (const p of filtered) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `visual-tile${clip.activeKeyframePreset === p.id ? ' active' : ''}`;
+      b.title = p.description;
+      b.innerHTML = `<div class="visual-tile-box" style="min-height:36px;padding:4px 6px;font-size:11.5px;">${p.label}</div>`;
+      b.addEventListener('click', () => {
+        commitHistory();
+        applyKeyframePreset(clip, p.id);
+        renderAnimationsPanel({ body, clip, commitHistory, onUpdate, buildRangeControl });
+        onUpdate();
+      });
+      kfGrid.appendChild(b);
+    }
+    if (!filtered.length) {
+      kfGrid.innerHTML = '<span class="visual-tile-label" style="grid-column:1/-1;padding:8px 0;">No matching keyframe presets.</span>';
+    }
+  };
+
+  const renderKfCats = () => {
+    pillsRow.innerHTML = '';
+    for (const cat of KEYFRAME_PRESET_CATEGORIES) {
+      const p = document.createElement('button');
+      p.type = 'button';
+      p.className = `filter-pill${kfCat === cat.id ? ' active' : ''}`;
+      p.style.padding = '3px 7px';
+      p.style.fontSize = '11px';
+      p.textContent = cat.label;
+      p.addEventListener('click', () => {
+        kfCat = cat.id;
+        renderKfCats();
+        renderKfGrid();
+      });
+      pillsRow.appendChild(p);
+    }
+  };
+  kfSection.querySelector('#kf-preset-search').addEventListener('input', (e) => {
+    kfQuery = e.target.value.trim().toLowerCase();
+    renderKfGrid();
+  });
+  renderKfCats();
+  renderKfGrid();
+
   const mkSlot = (title, presets, keyProp, durProp) => {
     const box = document.createElement('div');
     box.className = 'content-group-box';
@@ -422,9 +505,10 @@ export function renderAnimationsPanel({ body, clip, commitHistory, onUpdate, bui
   };
 
   body.append(
-    mkSlot('Intro (In) Animation (9 + None)', INTRO_PRESETS, 'animIn', 'animInDur'),
-    mkSlot('Motion / Loop Animation (5 + None)', LOOP_PRESETS, 'animLoop', null),
-    mkSlot('Outro (Out) Animation (6 + None)', OUTRO_PRESETS, 'animOut', 'animOutDur'),
+    kfSection,
+    mkSlot(`Intro (In) Animation (${INTRO_PRESETS.length - 1} + None)`, INTRO_PRESETS, 'animIn', 'animInDur'),
+    mkSlot(`Motion / Loop Animation (${LOOP_PRESETS.length - 1} + None)`, LOOP_PRESETS, 'animLoop', null),
+    mkSlot(`Outro (Out) Animation (${OUTRO_PRESETS.length - 1} + None)`, OUTRO_PRESETS, 'animOut', 'animOutDur'),
   );
 }
 

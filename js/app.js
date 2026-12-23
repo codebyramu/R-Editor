@@ -2916,7 +2916,13 @@ function openExportModal() {
       <div><span class="prop-label">Frame rate</span><select class="select-field" id="export-fps"><option value="24">24 fps</option><option value="30" selected>30 fps</option><option value="60">60 fps</option></select></div>
     </div>
     <div class="progress-bar-track"><div class="progress-bar-fill" id="export-progress-bar"></div></div>
-    <div class="prop-row"><span id="export-status" class="prop-label">Ready to export</span><span id="export-pct" class="prop-val">0%</span></div>
+    <div class="prop-row">
+      <span id="export-status" class="prop-label">Ready to export</span>
+      <span style="display:flex;align-items:center;gap:10px;">
+        <span id="export-stopwatch" class="prop-label" style="font-variant-numeric:tabular-nums;">⏱ 0:00.0</span>
+        <span id="export-pct" class="prop-val" style="font-variant-numeric:tabular-nums;">0%</span>
+      </span>
+    </div>
     <div style="display:flex;gap:8px;justify-content:flex-end;" id="export-actions">
       <button type="button" class="ghost-btn" id="btn-export-cancel">Close</button>
       <button type="button" class="primary-btn" id="btn-export-start" ${dur <= 0.05 || (mime === null && typeof VideoEncoder === 'undefined') ? 'disabled' : ''}>Export WebM Video</button>
@@ -2924,16 +2930,36 @@ function openExportModal() {
   `;
 
   let controller = null;
+  let stopwatchTimer = null;
   const bar = wrap.querySelector('#export-progress-bar');
   const statusEl = wrap.querySelector('#export-status');
+  const stopwatchEl = wrap.querySelector('#export-stopwatch');
   const pctEl = wrap.querySelector('#export-pct');
   const startBtn = wrap.querySelector('#btn-export-start');
-  wrap.querySelector('#btn-export-cancel').addEventListener('click', () => { controller?.abort(); closeModal(); });
+  const stopClock = () => {
+    if (stopwatchTimer) { clearInterval(stopwatchTimer); stopwatchTimer = null; }
+  };
+  const fmtElapsed = (ms) => {
+    const tenths = Math.max(0, Math.floor(ms / 100));
+    const totalSec = Math.floor(tenths / 10);
+    const t = tenths % 10;
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    return `⏱ ${mins}:${String(secs).padStart(2, '0')}.${t}`;
+  };
+  wrap.querySelector('#btn-export-cancel').addEventListener('click', () => { stopClock(); controller?.abort(); closeModal(); });
 
   startBtn.addEventListener('click', async () => {
     controller = new AbortController();
     startBtn.disabled = true;
     setPlaying(false);
+    const tStart = performance.now();
+    stopwatchEl.textContent = '⏱ 0:00.0';
+    stopClock();
+    stopwatchTimer = setInterval(() => {
+      if (!document.body.contains(stopwatchEl)) { stopClock(); return; }
+      stopwatchEl.textContent = fmtElapsed(performance.now() - tStart);
+    }, 100);
     statusEl.textContent = 'Rendering offline frames…';
     try {
       const result = await exportTimelineToWebm({
@@ -2951,11 +2977,15 @@ function openExportModal() {
           if (label) statusEl.textContent = label;
         },
       });
+      stopClock();
+      const totalElapsedSec = result.elapsedSec || (performance.now() - tStart) / 1000;
+      stopwatchEl.textContent = fmtElapsed(totalElapsedSec * 1000);
       const sizeStr = result.blob.size >= 1024 * 1024
         ? `${(result.blob.size / (1024 * 1024)).toFixed(2)} MB`
         : `${(result.blob.size / 1024).toFixed(1)} KB`;
-      const speedNote = result.elapsedSec ? ` in ${result.elapsedSec.toFixed(1)}s (${result.speedup.toFixed(1)}× speed)` : '';
-      statusEl.textContent = `Export complete${speedNote} — ${result.width}×${result.height}, ${sizeStr}`;
+      const speedNote = ` in ${totalElapsedSec.toFixed(1)}s (${(dur / Math.max(0.05, totalElapsedSec)).toFixed(1)}× speed)`;
+      const modeTag = result.mode ? ` · ${result.mode}` : '';
+      statusEl.textContent = `Export complete${speedNote} — ${result.width}×${result.height}, ${sizeStr}${modeTag}`;
       const dlLink = document.createElement('a');
       dlLink.href = URL.createObjectURL(result.blob);
       dlLink.download = `${(state.project.title || 'ramu-video').replace(INVALID_TITLE_RE, '_')}.webm`;
@@ -2965,6 +2995,7 @@ function openExportModal() {
       wrap.querySelector('#export-actions').appendChild(dlLink);
       showToast('Video export finished!', 'success');
     } catch (err) {
+      stopClock();
       if (err.name !== 'AbortError') statusEl.textContent = `Export error: ${err.message}`;
       startBtn.disabled = false;
     }

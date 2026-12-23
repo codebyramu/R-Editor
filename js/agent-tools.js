@@ -13,6 +13,7 @@ import {
   buildEditorSnapshot,
 } from './agent-catalog.js';
 import { copyClip, setKey } from './composition.js';
+import { applyKeyframePreset, clearClipKeyframes } from './animations-engine.js';
 import {
   ANIMATED_EMOJIS,
   CALLOUT_GRAPHICS,
@@ -261,6 +262,8 @@ export const AGENT_TOOL_DECLARATIONS = [
         animOutDur: { type: 'number', description: 'Outro animation duration in seconds.' },
         fadeIn: { type: 'number', description: 'Opacity/audio fade-in duration in seconds.' },
         fadeOut: { type: 'number', description: 'Opacity/audio fade-out duration in seconds.' },
+        keyframePreset: { type: 'string', description: 'Apply one of 62 predefined keyframe presets (e.g. "kf_slideInLeft", "kf_whipInRight", "kf_slideWiggleLeft", "kf_kenBurnsIn", "kf_crashZoomIn", "kf_wiggleLoop", "kf_impactShake", "kf_heistEntry", "kf_montageSlam").' },
+        clearKeyframes: { type: 'boolean', description: 'If true, removes all keyframes from the clip before applying other settings.' },
         keyframe: {
           type: 'object',
           description: 'Add/update or clear a property keyframe.',
@@ -1677,6 +1680,14 @@ export function createAgentExecutor(bridge) {
     if (args.fadeIn !== undefined) clip.fadeIn = clamp(Number(args.fadeIn) || 0, 0, clip.duration * 0.5);
     if (args.fadeOut !== undefined) clip.fadeOut = clamp(Number(args.fadeOut) || 0, 0, clip.duration * 0.5);
 
+    if (args.clearKeyframes) {
+      clearClipKeyframes(clip);
+    }
+    let appliedKeyframePreset = null;
+    if (args.keyframePreset) {
+      appliedKeyframePreset = applyKeyframePreset(clip, String(args.keyframePreset));
+    }
+
     if (args.keyframe && args.keyframe.prop) {
       const kf = args.keyframe;
       if (kf.clearProp) {
@@ -1697,6 +1708,8 @@ export function createAgentExecutor(bridge) {
       animOut: clip.animOut || 'none',
       fadeIn: clip.fadeIn ?? 0,
       fadeOut: clip.fadeOut ?? 0,
+      keyframePreset: appliedKeyframePreset || clip.activeKeyframePreset || null,
+      keyframeProps: clip.keyframes ? Object.keys(clip.keyframes) : [],
     };
   }
 
