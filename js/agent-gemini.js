@@ -6,6 +6,7 @@
 
 export const GEMINI_MODELS = [
   { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Free / Fast)' },
+  { id: 'gemini-flash-lite-latest', label: 'Gemini Flash-Lite Latest (Free)' },
   { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash (Free)' },
   { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro (Deep Reasoning)' },
 ];
@@ -172,6 +173,7 @@ export class GeminiKeyPool {
           id: k.id || makeId(),
           label: typeof k.label === 'string' && k.label.trim() ? k.label.trim() : `Key ${idx + 1}`,
           key: k.key.trim(),
+          source: k.source || 'manual',
           enabled: k.enabled !== false,
           status: k.status || 'idle',
           lastError: typeof k.lastError === 'string' ? k.lastError : '',
@@ -231,21 +233,58 @@ export class GeminiKeyPool {
     return this._state.model;
   }
 
-  addKey(key, label = '') {
+  async syncEnvKeys({ endpoint = '/api/env-keys', adoptModel = true } = {}) {
+    if (typeof fetch !== 'function') return { addedCount: 0, totalEnvKeys: 0, model: null };
+    try {
+      const resp = await fetch(endpoint, { cache: 'no-store' });
+      if (!resp.ok) return { addedCount: 0, totalEnvKeys: 0, model: null };
+      const data = await resp.json();
+      const envKeys = Array.isArray(data?.keys) ? data.keys : [];
+      let addedCount = 0;
+      const hadSavedModel = Boolean(readStorage()?.model);
+
+      for (const item of envKeys) {
+        const keyStr = typeof item?.key === 'string' ? item.key.trim() : '';
+        if (!keyStr) continue;
+        const added = this.addKey(keyStr, item.label || item.envVar || 'Env Key', { source: 'env' });
+        if (added) addedCount += 1;
+      }
+
+      if (adoptModel && data?.model && !hadSavedModel) {
+        const cleanModel = String(data.model).trim();
+        if (cleanModel) {
+          this._state.model = cleanModel;
+          this._save();
+        }
+      }
+      return { addedCount, totalEnvKeys: envKeys.length, model: data?.model || null };
+    } catch {
+      return { addedCount: 0, totalEnvKeys: 0, model: null };
+    }
+  }
+
+  addKey(key, label = '', opts = {}) {
     const cleanKey = typeof key === 'string' ? key.trim().replace(/^["']|["']$/g, '') : '';
     if (!cleanKey) return null;
     const dup = this._state.keys.find((k) => k.key === cleanKey);
     if (dup) {
+      let dirty = false;
       if (label && label.trim() && !dup.label) {
         dup.label = label.trim();
-        this._save();
+        dirty = true;
       }
+      if (opts?.source && !dup.source) {
+        dup.source = opts.source;
+        dirty = true;
+      }
+      if (dirty) this._save();
       return null;
     }
     const entry = {
       id: makeId(),
       label: typeof label === 'string' && label.trim() ? label.trim() : `Key ${this._state.keys.length + 1}`,
       key: cleanKey,
+      source: opts?.source || 'manual',
       enabled: true,
       status: 'idle',
       lastError: '',

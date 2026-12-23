@@ -923,6 +923,7 @@ export function initAgentMode(bridge) {
           <label class="prop-label" for="agent-model-select">Gemini Model</label>
           <select class="select-field" id="agent-model-select"></select>
         </div>
+        <button type="button" class="ghost-btn" id="agent-sync-env">Sync .env Keys</button>
         <button type="button" class="ghost-btn" id="agent-test-loop">Test Loop</button>
         <button type="button" class="ghost-btn" id="agent-reset-health">Reset Failed Health</button>
       </div>
@@ -1116,6 +1117,19 @@ export function initAgentMode(bridge) {
       );
     });
 
+    wrap.querySelector('#agent-sync-env')?.addEventListener('click', async () => {
+      const res = await keyPool.syncEnvKeys?.({ adoptModel: true });
+      if (res?.model) modelSelect.value = keyPool.getModel?.() || res.model;
+      renderKeyList();
+      if (res?.addedCount > 0) {
+        bridge.showToast?.(`Loaded ${res.addedCount} key(s) from .env`, 'success');
+      } else if (res?.totalEnvKeys > 0) {
+        bridge.showToast?.(`.env keys already synced (${res.totalEnvKeys})`, 'info');
+      } else {
+        bridge.showToast?.('No keys found in local .env (or static host)', 'info');
+      }
+    });
+
     wrap.querySelector('#agent-reset-health').addEventListener('click', () => {
       keyPool.resetHealth();
       loopStatusEl.textContent = 'Health reset';
@@ -1203,6 +1217,12 @@ export function initAgentMode(bridge) {
 
   btnAgentMode?.addEventListener('click', toggle);
   updateHeaderBadge();
+  keyPool.syncEnvKeys?.().then((res) => {
+    if (res?.addedCount > 0) {
+      updateHeaderBadge();
+      if (domRefs.chatScroll) renderChat();
+    }
+  }).catch(() => {});
 
   const controller = {
     open,
