@@ -106,6 +106,204 @@ export const ANIMATED_TEXT_TEMPLATES = [
   { id: 'topBannerBar', label: 'Top Banner', style: 'topBanner', text: 'BREAKING NEWS UPDATE' },
 ];
 
+export const VIRAL_HUD_ELEMENTS = [
+  { id: 'eraScrubber', label: 'Era / Timeline Scrubber', desc: 'Top horizontal year slider bar (2022–2025)', defaultY: -36, defaultDur: 6.0, eras: ['2022', '2023', '2024', '2025'] },
+  { id: 'fakeShortsUi', label: 'Fake Shorts / TikTok HUD', desc: 'Bait-and-switch social player UI + rewind indicator', defaultY: 0, defaultDur: 4.0, text: '@ramu.edits' },
+  { id: 'incidentBanner', label: 'Incident / VS Header', desc: 'Contrasting NOW vs INCIDENT comparison banner', defaultY: -36, defaultDur: 5.0, topLeft: 'NASA NOW 2026', topRight: 'CREW INCIDENT 2011' },
+  { id: 'glowingEyes', label: 'Analog Horror Glowing Eyes', desc: 'Creepypasta silhouette eyes overlay (drag/scale)', defaultY: -12, defaultDur: 4.0, color: '#ffffff' },
+  { id: 'tributeRollCall', label: 'Editor Roll-Call Badges', desc: 'AE · AM · Blurr · DaVinci tribute card strip', defaultY: 0, defaultDur: 3.5, text: 'AE • ALIGHT • BLURR • RAMU' },
+  { id: 'watermarkSlam', label: 'Creator Watermark Stamp', desc: 'Semi-transparent AE-style creator handle badge', defaultY: 38, defaultDur: 6.0, text: '@RAMU.EDITS' },
+];
+
+export function drawViralHudElement(ctx, elementData = {}, width, height, localTime = 0, duration = 4) {
+  const hudId = elementData.hudId || 'eraScrubber';
+  const color = elementData.color || '#ffffff';
+  const dur = Math.max(0.25, duration || 4);
+  const prog = Math.max(0, Math.min(1, localTime / dur));
+
+  ctx.save();
+  if (hudId === 'eraScrubber') {
+    const barW = Math.min(width * 0.9, 980);
+    const barH = Math.max(46, height * 0.085);
+    const eras = Array.isArray(elementData.eras) && elementData.eras.length >= 2
+      ? elementData.eras
+      : ['2022', '2023', '2024', '2025'];
+
+    // Translucent dark track backdrop with subtle star specks
+    ctx.fillStyle = 'rgba(7, 8, 16, 0.82)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(-barW / 2, -barH / 2, barW, barH, 12);
+    ctx.fill();
+    ctx.stroke();
+
+    const innerLeft = -barW * 0.42;
+    const innerW = barW * 0.84;
+    const railY = barH * 0.22;
+    ctx.fillStyle = 'rgba(255,255,255,0.22)';
+    ctx.fillRect(innerLeft, railY - 1.5, innerW, 3);
+    ctx.fillStyle = color;
+    ctx.fillRect(innerLeft, railY - 1.5, innerW * prog, 3);
+
+    const activeIdx = Math.min(eras.length - 1, Math.floor(prog * eras.length));
+    const fs = Math.max(12, Math.round(barH * 0.34));
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    eras.forEach((lbl, idx) => {
+      const ex = innerLeft + (idx / Math.max(1, eras.length - 1)) * innerW;
+      const active = idx === activeIdx;
+      ctx.font = `${active ? '900' : '600'} ${active ? fs + 3 : fs}px "Segoe UI", sans-serif`;
+      ctx.fillStyle = active ? '#ffffff' : 'rgba(210, 218, 238, 0.56)';
+      ctx.fillText(String(lbl), ex, -barH * 0.14);
+      ctx.fillStyle = active ? '#ffffff' : 'rgba(255,255,255,0.35)';
+      ctx.fillRect(ex - 1, railY - 5, 2, 10);
+    });
+
+    const nx = innerLeft + innerW * prog;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 12;
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(nx, railY, 6.5, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (hudId === 'fakeShortsUi') {
+    const rightX = width * 0.42;
+    const baseY = height * 0.08;
+    const gap = Math.max(38, height * 0.11);
+    const icons = [
+      { sym: '♥', count: '482K' },
+      { sym: '💬', count: '3.1K' },
+      { sym: '↗', count: 'Share' },
+      { sym: '↻', count: 'Remix' },
+    ];
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    icons.forEach((ic, idx) => {
+      const iy = baseY + idx * gap;
+      ctx.fillStyle = 'rgba(10,10,18,0.58)';
+      ctx.beginPath();
+      ctx.arc(rightX, iy, 19, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = idx === 0 ? '#ff375f' : '#ffffff';
+      ctx.font = '700 18px sans-serif';
+      ctx.fillText(ic.sym, rightX, iy);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 11px sans-serif';
+      ctx.fillText(ic.count, rightX, iy + 25);
+    });
+
+    // Bottom handle & red fake scrubber bar
+    const handle = elementData.text || '@ramu.edits';
+    ctx.textAlign = 'left';
+    ctx.font = `700 ${Math.max(13, Math.round(height * 0.025))}px "Segoe UI", sans-serif`;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(handle, -width * 0.44, height * 0.37);
+    ctx.font = `500 ${Math.max(11, Math.round(height * 0.02))}px "Segoe UI", sans-serif`;
+    ctx.fillStyle = 'rgba(255,255,255,0.82)';
+    ctx.fillText('♪ Original Sound — Slowed + Reverb', -width * 0.44, height * 0.42);
+
+    ctx.fillStyle = 'rgba(255,255,255,0.28)';
+    ctx.fillRect(-width / 2, height * 0.485, width, 4);
+    ctx.fillStyle = '#ff2846';
+    ctx.fillRect(-width / 2, height * 0.485, width * prog, 4);
+
+    // Bait-and-switch center fake pause/rewind flash during first 45%
+    if (prog < 0.45) {
+      ctx.fillStyle = 'rgba(0,0,0,0.54)';
+      ctx.beginPath();
+      ctx.arc(0, 0, Math.min(width, height) * 0.075, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.font = `800 ${Math.round(Math.min(width, height) * 0.05)}px sans-serif`;
+      ctx.fillText(prog < 0.25 ? '❚❚' : '↺', 0, 2);
+    }
+  } else if (hudId === 'incidentBanner') {
+    const bw = Math.min(width * 0.92, 960);
+    const bh = Math.max(44, height * 0.08);
+    const leftLabel = elementData.topLeft || 'NASA NOW 2026';
+    const rightLabel = elementData.topRight || 'CREW INCIDENT 2011';
+    ctx.fillStyle = 'rgba(8, 10, 18, 0.88)';
+    ctx.beginPath();
+    ctx.roundRect(-bw / 2, -bh / 2, bw, bh, 10);
+    ctx.fill();
+    ctx.fillStyle = '#1b5cff';
+    ctx.beginPath();
+    ctx.roundRect(-bw / 2 + 4, -bh / 2 + 4, bw * 0.46, bh - 8, 7);
+    ctx.fill();
+    ctx.fillStyle = '#d91836';
+    ctx.beginPath();
+    ctx.roundRect(bw * 0.04, -bh / 2 + 4, bw * 0.46 - 4, bh - 8, 7);
+    ctx.fill();
+
+    const fs = Math.max(12, Math.round(bh * 0.36));
+    ctx.font = `900 ${fs}px Impact, "Segoe UI", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(leftLabel, -bw * 0.26, 1);
+    ctx.fillText(rightLabel, bw * 0.26, 1);
+    ctx.fillStyle = '#ffd026';
+    ctx.font = `900 ${Math.round(fs * 0.9)}px Impact, sans-serif`;
+    ctx.fillText('VS', 0, 1);
+  } else if (hudId === 'glowingEyes') {
+    const eyeCol = color || '#ffffff';
+    const spread = Math.min(width, height) * 0.085;
+    const eyeW = spread * 0.82;
+    const eyeH = spread * 0.28 * (0.85 + 0.15 * Math.sin(localTime * 8));
+    ctx.shadowColor = eyeCol;
+    ctx.shadowBlur = 22;
+    ctx.fillStyle = eyeCol;
+    for (const sign of [-1, 1]) {
+      ctx.save();
+      ctx.translate(sign * spread, 0);
+      ctx.rotate(sign * -0.14);
+      ctx.beginPath();
+      ctx.moveTo(-eyeW * 0.55, 0);
+      ctx.quadraticCurveTo(0, -eyeH, eyeW * 0.55, 0);
+      ctx.quadraticCurveTo(0, eyeH, -eyeW * 0.55, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+  } else if (hudId === 'tributeRollCall') {
+    const items = (elementData.text || 'AE • ALIGHT • BLURR • RAMU').split('•').map((s) => s.trim()).filter(Boolean);
+    const active = Math.min(items.length - 1, Math.floor(prog * items.length));
+    const pillW = Math.min(width * 0.58, 320);
+    const pillH = Math.max(52, height * 0.1);
+    const pulse = 1 + 0.06 * Math.exp(-((prog * items.length) % 1) * 6);
+    ctx.scale(pulse, pulse);
+    ctx.fillStyle = 'rgba(12, 12, 22, 0.88)';
+    ctx.strokeStyle = '#974cff';
+    ctx.lineWidth = 3;
+    ctx.shadowColor = '#974cff';
+    ctx.shadowBlur = 18;
+    ctx.beginPath();
+    ctx.roundRect(-pillW / 2, -pillH / 2, pillW, pillH, 14);
+    ctx.fill();
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `900 ${Math.round(pillH * 0.44)}px Impact, "Segoe UI", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(items[active] || 'RAMU EDITOR', 0, 1);
+  } else if (hudId === 'watermarkSlam') {
+    const label = elementData.text || '@RAMU.EDITS';
+    const fs = Math.max(16, Math.round(height * 0.036));
+    ctx.globalAlpha = 0.72 + 0.22 * Math.abs(Math.sin(localTime * 5));
+    ctx.font = `900 ${fs}px "Segoe UI", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.shadowColor = 'rgba(0,0,0,0.8)';
+    ctx.shadowBlur = 10;
+    ctx.fillStyle = color;
+    ctx.fillText(label, 0, 0);
+  }
+  ctx.restore();
+}
+
 export function drawCalloutGraphic(ctx, graphicId, width, height, t = 0) {
   const g = CALLOUT_GRAPHICS.find((x) => x.id === graphicId) || CALLOUT_GRAPHICS[0];
   const pulse = 1 + 0.05 * Math.sin(t * 4);

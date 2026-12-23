@@ -1,4 +1,4 @@
-import { CURVE_PRESETS, CURVE_PRESET_LIST, INTERPOLATION_MODES, EASING_DIRECTIONS, evaluateEasing, KEYFRAME_PRESETS, applyKeyframePreset, clearClipKeyframes } from './animations-engine.js';
+import { CURVE_PRESETS, CURVE_PRESET_LIST, INTERPOLATION_MODES, EASING_DIRECTIONS, evaluateEasing, KEYFRAME_PRESETS, KEYFRAME_PRESET_CATEGORIES, applyKeyframePreset, clearClipKeyframes } from './animations-engine.js';
 import { motionProperties, cameraProps, valueAt, setKey } from './composition.js';
 
 function node(tag, cls, text) {
@@ -27,6 +27,7 @@ export function renderMotionWorkspace({
   timing,
   reorder,
   context,
+  play,
 }) {
   const scroll = container.querySelector('.motion-grid-scroll');
   const left = scroll?.scrollLeft || 0,
@@ -71,12 +72,21 @@ export function renderMotionWorkspace({
       save();
     });
   if (parent) button(toolbar, '↑ Parent', () => open(parent));
+  if (play) button(toolbar, '▶ Play Clip', () => play(originTime));
   toolbar.append(node('strong', 'motion-clip-title', root.label || 'Clip'));
   const kfTarget = target || root;
   const presetSel = node('select', 'motion-select');
   presetSel.title = `Apply one of ${KEYFRAME_PRESETS.length} predefined keyframe presets`;
   presetSel.add(new Option(`✦ Keyframe Presets (${KEYFRAME_PRESETS.length})`, ''));
-  for (const p of KEYFRAME_PRESETS) presetSel.add(new Option(p.label, p.id));
+  for (const cat of KEYFRAME_PRESET_CATEGORIES) {
+    if (cat.id === 'all') continue;
+    const grp = document.createElement('optgroup');
+    grp.label = cat.label;
+    for (const p of KEYFRAME_PRESETS.filter((item) => item.category === cat.id)) {
+      grp.append(new Option(p.label, p.id));
+    }
+    if (grp.children.length) presetSel.append(grp);
+  }
   presetSel.value = kfTarget.activeKeyframePreset || '';
   presetSel.onchange = () => {
     if (!presetSel.value) return;
@@ -447,6 +457,17 @@ export function renderMotionWorkspace({
     (k) => k.time === state.key.time && state.key.id === target.id,
   );
   if (key) {
+    for (const quickName of ['Smooth', 'Punch', 'Bounce', 'Even']) {
+      const cfg = CURVE_PRESETS[quickName];
+      if (!cfg) continue;
+      button(toolbar, quickName, () => {
+        history();
+        key.interp = cfg.mode;
+        key.easeDir = cfg.dir;
+        key.bezier = { p1x: cfg.p1x, p1y: cfg.p1y, p2x: cfg.p2x, p2y: cfg.p2y };
+        save();
+      }, key.interp === cfg.mode && key.easeDir === cfg.dir ? 'active' : '');
+    }
     const options = (values, current, apply) => {
       const sel = node('select', 'motion-select');
       for (const v of values) sel.add(new Option(v, v));

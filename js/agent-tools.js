@@ -20,8 +20,10 @@ import {
   SOUND_EFFECTS_LIST,
   STARTER_INTROS,
   ANIMATED_INTRO_TEMPLATES,
+  VIRAL_HUD_ELEMENTS,
   getSoundEffectWavUrl as defaultGetSoundEffectWavUrl,
 } from './elements-library.js';
+import { applyViralStyleRecipe, beatSplitAndAnimateClip } from './viral-styles.js';
 import { EFFECTS, FILTERS } from './effects-catalog.js';
 import { TRANSITIONS } from './transitions-catalog.js';
 import {
@@ -180,9 +182,13 @@ export const AGENT_TOOL_DECLARATIONS = [
       properties: {
         action: {
           type: 'string',
-          enum: ['close_gaps', 'align_to_beats', 'add_track', 'add_marker', 'sync_audio_to_video', 'balance_tracks'],
+          enum: ['close_gaps', 'align_to_beats', 'beat_cut_flash', 'add_track', 'add_marker', 'sync_audio_to_video', 'balance_tracks'],
           description: 'Organization or synchronization action.',
         },
+        clipId: { type: 'string', description: 'Target clip ID for beat_cut_flash.' },
+        bpm: { type: 'number', description: 'BPM tempo (60..220) for beat_cut_flash.' },
+        framesPerCut: { type: 'number', description: 'Fixed frames per slice (e.g. 2..6 for rapid flash strobe cuts) at 30fps.' },
+        beatMode: { type: 'string', enum: ['velocity', 'flash', 'carousel'], description: 'Animation style for beat_cut_flash slices.' },
         track: {
           type: 'string',
           description: 'Optional track ID to scope close_gaps or align_to_beats.',
@@ -262,7 +268,10 @@ export const AGENT_TOOL_DECLARATIONS = [
         animOutDur: { type: 'number', description: 'Outro animation duration in seconds.' },
         fadeIn: { type: 'number', description: 'Opacity/audio fade-in duration in seconds.' },
         fadeOut: { type: 'number', description: 'Opacity/audio fade-out duration in seconds.' },
-        keyframePreset: { type: 'string', description: 'Apply one of 62 predefined keyframe presets (e.g. "kf_slideInLeft", "kf_whipInRight", "kf_slideWiggleLeft", "kf_kenBurnsIn", "kf_crashZoomIn", "kf_wiggleLoop", "kf_impactShake", "kf_heistEntry", "kf_montageSlam").' },
+        keyframePreset: { type: 'string', description: 'Apply one of 70 predefined keyframe presets (e.g. "kf_slideInLeft", "kf_carouselSlideLeft", "kf_velocityHitZoom", "kf_bassPumpLoop", "kf_slideWiggleLeft", "kf_heistEntry", "kf_montageSlam").' },
+        keyframeIntensity: { type: 'number', description: 'Strength multiplier around baseline (0.25..2.5, default 1.0).' },
+        keyframeDurationScale: { type: 'number', description: 'Timing scale factor (0.25..3.0, <1 = faster, >1 = slower).' },
+        stackKeyframes: { type: 'boolean', description: 'If true, stacks new keyframePreset onto existing keyframes instead of replacing them.' },
         clearKeyframes: { type: 'boolean', description: 'If true, removes all keyframes from the clip before applying other settings.' },
         keyframe: {
           type: 'object',
@@ -329,7 +338,7 @@ export const AGENT_TOOL_DECLARATIONS = [
         clipId: { type: 'string', description: 'Clip ID to update when action is update.' },
         stylePreset: {
           type: 'string',
-          enum: ['plain', 'creator', 'textbox', 'pride', 'button', 'bubble', 'retro', 'typewriter', 'subtitle'],
+          enum: ['plain', 'creator', 'textbox', 'pride', 'button', 'bubble', 'retro', 'impactPop', 'horrorWarning', 'watermarkStamp', 'typewriter', 'subtitle'],
           description: 'Built-in text style preset.',
         },
         content: { type: 'string', description: 'Primary multi-line text content.' },
@@ -370,11 +379,15 @@ export const AGENT_TOOL_DECLARATIONS = [
       properties: {
         kind: {
           type: 'string',
-          enum: ['sfx', 'emoji', 'callout', 'starter_intro', 'rawr_intro', 'music', 'shape', 'background', 'template'],
+          enum: ['sfx', 'emoji', 'callout', 'viral_hud', 'starter_intro', 'rawr_intro', 'music', 'shape', 'background', 'template'],
           description: 'Category of built-in asset/element to add.',
         },
         idOrQuery: { type: 'string', description: 'Exact ID, emoji character, or search label.' },
         label: { type: 'string', description: 'Optional custom label override.' },
+        customText: { type: 'string', description: 'Optional custom HUD text for viral_hud overlays (e.g. handle or banner label).' },
+        subtitle: { type: 'string', description: 'Optional secondary HUD text (e.g. right-side incidentBanner label).' },
+        customColor: { type: 'string', description: 'Optional hex color for viral_hud (e.g. "#ffffff", "#ff2b3d").' },
+        eras: { type: 'array', items: { type: 'string' }, description: 'Custom era/year markers for eraScrubber (e.g. ["2022","2023","2024","2025"]).' },
         start: { type: 'number', description: 'Timeline start in seconds (defaults to playhead).' },
         duration: { type: 'number', description: 'Clip duration in seconds.' },
         track: { type: 'string', description: 'Optional target track override.' },
@@ -440,6 +453,31 @@ export const AGENT_TOOL_DECLARATIONS = [
         fps: { type: 'number', description: 'Preferred export FPS (24, 30, 60) for recommend_export.' },
       },
       required: ['action'],
+    },
+  },
+  {
+    name: 'apply_viral_edit_style',
+    description: 'Apply one of 6 complete CapCut / After Effects viral editing styles onto a clip or time range (Era Scrubber + Carousel, Flash BG Strobe + Cutout Glow, AE Velocity Tribute, Incident Datamosh Phonk, Analog Horror Silhouette, Fake Shorts Bait & Switch Flex).',
+    parameters: {
+      type: 'object',
+      properties: {
+        style: {
+          type: 'string',
+          enum: ['era_scrubber', 'flash_cutout', 'velocity_tribute', 'incident_datamosh', 'analog_horror', 'bait_switch_flex'],
+          description: 'Viral edit style recipe ID.',
+        },
+        clipId: { type: 'string', description: 'Optional target clip ID (defaults to selected clip or first visual clip).' },
+        start: { type: 'number', description: 'Optional start timestamp in seconds to isolate a range.' },
+        end: { type: 'number', description: 'Optional end timestamp in seconds to isolate a range.' },
+        bpm: { type: 'number', description: 'Beat BPM (60..220) for rhythmic cuts & velocity hits.' },
+        titleText: { type: 'string', description: 'Custom headline or left incident banner text.' },
+        subtitleText: { type: 'string', description: 'Custom right-side incident banner text.' },
+        watermark: { type: 'string', description: 'Creator handle / watermark tag (e.g. "@RAMU.EDITS").' },
+        eras: { type: 'array', items: { type: 'string' }, description: 'Year/era labels for era_scrubber (e.g. ["2021","2022","2023","2024"]).' },
+        accentColor: { type: 'string', description: 'Hex accent color for glows, eyes, or scrubber needle.' },
+        addOverlays: { type: 'boolean', description: 'Whether to insert HUD overlays and typography automatically (default true).' },
+      },
+      required: ['style'],
     },
   },
 ];
@@ -1589,6 +1627,22 @@ export function createAgentExecutor(bridge) {
       return { ok: true, action, adjustedCount: adjusted.length, adjusted };
     }
 
+    if (action === 'beat_cut_flash') {
+      const target = resolveClip(bridge, args.clipId, (c) => c.mediaType !== 'audio');
+      if (!target) return { ok: false, error: 'Target visual clip not found for beat_cut_flash.' };
+      const owner = bridge.ownerOf?.(target) || project.clips;
+      const res = beatSplitAndAnimateClip({
+        clip: target,
+        owner,
+        bpm: Number(args.bpm ?? 132) || 132,
+        framesPerCut: Number(args.framesPerCut ?? 0) || 0,
+        mode: args.beatMode || 'velocity',
+        uidFn: uid,
+      });
+      refreshUI();
+      return { ok: true, action, slicesCreated: res.slicesCreated, sliceIds: res.sliceIds, intervalSec: res.intervalSec };
+    }
+
     return { ok: false, error: `Unknown organize_and_sync_timeline action: ${action}` };
   }
 
@@ -1685,7 +1739,11 @@ export function createAgentExecutor(bridge) {
     }
     let appliedKeyframePreset = null;
     if (args.keyframePreset) {
-      appliedKeyframePreset = applyKeyframePreset(clip, String(args.keyframePreset));
+      appliedKeyframePreset = applyKeyframePreset(clip, String(args.keyframePreset), {
+        replaceExisting: !args.stackKeyframes,
+        intensity: args.keyframeIntensity ?? 1,
+        durationScale: args.keyframeDurationScale ?? 1,
+      });
     }
 
     if (args.keyframe && args.keyframe.prop) {
@@ -2072,6 +2130,20 @@ export function createAgentExecutor(bridge) {
         || (args.idOrQuery && /\p{Emoji}/u.test(args.idOrQuery) ? { char: args.idOrQuery, name: args.idOrQuery } : ANIMATED_EMOJIS[0]);
       elementData = { kind: 'emoji', char: em.char };
       defaultLabel = `${em.char} Emoji`;
+    } else if (kind === 'viral_hud') {
+      const hud = VIRAL_HUD_ELEMENTS.find((h) => h.id.toLowerCase() === q || h.label.toLowerCase().includes(q)) || VIRAL_HUD_ELEMENTS[0];
+      elementData = {
+        kind: 'viralHud',
+        hudId: hud.id,
+        eras: Array.isArray(args.eras) && args.eras.length >= 2 ? args.eras : hud.eras,
+        text: args.customText || hud.text,
+        topLeft: args.customText || hud.topLeft,
+        topRight: args.subtitle || hud.topRight,
+        color: args.customColor || hud.color || '#ffffff',
+      };
+      defaultLabel = hud.label;
+      defaultDur = hud.defaultDur || 4.0;
+      if (args.y === undefined) args.y = hud.defaultY ?? 0;
     } else if (kind === 'callout') {
       const g = CALLOUT_GRAPHICS.find((c) => c.id.toLowerCase() === q || c.label.toLowerCase().includes(q)) || CALLOUT_GRAPHICS[0];
       elementData = { kind: 'callout', graphicId: g.id };
@@ -2361,6 +2433,32 @@ export function createAgentExecutor(bridge) {
         return addOrEditText(args);
       case 'add_element_media_or_sfx':
         return addElementMediaOrSfx(args);
+      case 'apply_viral_edit_style': {
+        const state = bridge.getState();
+        const target = resolveClip(bridge, args.clipId, (c) => c.mediaType !== 'audio' && !c.track.startsWith('text'));
+        const res = applyViralStyleRecipe({
+          project: state.project,
+          targetClip: target,
+          styleId: args.style,
+          start: args.start,
+          end: args.end,
+          options: {
+            bpm: args.bpm,
+            titleText: args.titleText,
+            subtitleText: args.subtitleText,
+            watermark: args.watermark,
+            eras: args.eras,
+            accentColor: args.accentColor,
+            addOverlays: args.addOverlays,
+          },
+          uidFn: uid,
+          ensureTrackExists,
+          ownerOf: bridge.ownerOf,
+          startOf: bridge.startOf,
+        });
+        if (res.ok) refreshUI();
+        return res;
+      }
       case 'adjust_audio_mix':
         return adjustAudioMix(args);
       case 'playback_and_ui_control':

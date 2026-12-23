@@ -38,6 +38,10 @@ export const FILTERS = [
   flt('lowContrast', 'Low Contrast', 'cinematic', { css: 'contrast(74%) brightness(104%)' }),
   flt('bleachBypass', 'Bleach Bypass', 'cinematic', { css: 'contrast(148%) saturate(52%) brightness(98%)' }),
   flt('vintageCinema', 'Vintage Cinema', 'cinematic', { css: 'sepia(36%) contrast(118%) saturate(85%)' }),
+  flt('auraSigma', 'Aura / Sigma Hard', 'cinematic', { duotone: ['#09131d', '#9dc6de'], mix: 0.34, css: 'contrast(145%) saturate(80%) brightness(93%)' }),
+  flt('topazLux', 'Topaz / AE Polish', 'cinematic', { css: 'contrast(120%) saturate(118%) brightness(104%)' }),
+  flt('analogHorror', 'Analog Horror', 'cinematic', { tint: 'rgba(130, 6, 16, 0.24)', css: 'contrast(165%) saturate(55%) brightness(78%)' }),
+  flt('phonkCrimson', 'Phonk Crimson', 'cinematic', { duotone: ['#0d0614', '#e53955'], mix: 0.44, css: 'contrast(142%)' }),
 
   // Retro (12)
   flt('retro', 'Retro', 'retro', { css: 'sepia(35%) contrast(115%) saturate(88%) brightness(96%)' }),

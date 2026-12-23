@@ -30,6 +30,7 @@ import { audioEngine, drawAudioVisualizer } from './audio-engine.js';
 import {
   drawAnimatedIntroTemplate,
   drawCalloutGraphic,
+  drawViralHudElement,
 } from './elements-library.js';
 
 import { valueAt, motionTime } from './composition.js';
@@ -196,6 +197,23 @@ function computeClipEnvelope(clip, time) {
       offsetX += Math.sin(localTime * 48) * 0.04 * intensity;
     } else if (effId === 'verticalShake') {
       offsetY += Math.sin(localTime * 48) * 0.04 * intensity;
+    } else if (effId === 'velocityShake') {
+      const cycle = (localTime * 2.2 * speed) % 1;
+      const decay = Math.exp(-cycle * 7.5);
+      const kick = 1 + 0.18 * decay * intensity;
+      scaleX *= kick;
+      scaleY *= kick;
+      offsetX += Math.sin(localTime * 54) * 0.032 * decay * intensity;
+      offsetY += Math.cos(localTime * 61) * 0.026 * decay * intensity;
+      rotBoost += Math.sin(localTime * 44) * 3.8 * decay * intensity;
+      extraBlur += 7 * decay * intensity;
+    } else if (effId === 'bassPulse') {
+      const beat = (localTime * 1.8 * speed) % 1;
+      const thump = Math.pow(1 - beat, 4.2);
+      const pump = 1 + 0.15 * thump * intensity;
+      scaleX *= pump;
+      scaleY *= pump;
+      offsetY += Math.sin(localTime * 36) * 0.012 * thump * intensity;
     } else if (effId === 'bounce') {
       offsetY -= Math.abs(Math.sin(localTime * 4.5 * speed)) * 0.08;
     } else if (effId === 'swing') {
@@ -580,6 +598,8 @@ export class StageRenderer {
       drawCalloutGraphic(ctx, ed.graphicId, width * 0.36, height * 0.36, env.localTime);
     } else if (ed.kind === 'introRawr') {
       drawAnimatedIntroTemplate(ctx, ed.templateId, width, height, env.localTime, clip.duration);
+    } else if (ed.kind === 'viralHud') {
+      drawViralHudElement(ctx, ed, width, height, env.localTime, clip.duration);
     } else if (ed.kind === 'visualizer') {
       drawAudioVisualizer(ctx, ed.mode || 'spectrum', width, height, env.localTime, ed.color || '#974cff');
     }

@@ -519,5 +519,97 @@ export function drawPostEffectOverlay(ctx, drawable, clip, localTime, drawW, dra
     ctx.font = '600 10px sans-serif';
     ctx.fillText('TRACK LOCK', tx - 30, ty - 38);
     ctx.restore();
+  } else if (effId === 'whiteBorderFrame' || effId === 'polaroidCard') {
+    ctx.save();
+    const isPolaroid = effId === 'polaroidCard';
+    const borderCol = clip.customColor || '#ffffff';
+    const pad = Math.max(5, Math.round(Math.min(drawW, drawH) * 0.022));
+    const botPad = isPolaroid ? Math.round(pad * 3.1) : pad;
+    ctx.shadowColor = 'rgba(0,0,0,0.68)';
+    ctx.shadowBlur = 24;
+    ctx.shadowOffsetY = 8;
+    ctx.strokeStyle = borderCol;
+    ctx.lineWidth = pad;
+    ctx.beginPath();
+    ctx.roundRect(-drawW / 2 + pad / 2, -drawH / 2 + pad / 2, drawW - pad, drawH - pad, isPolaroid ? 4 : 10);
+    ctx.stroke();
+    if (isPolaroid) {
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = borderCol;
+      ctx.fillRect(-drawW / 2, drawH / 2 - botPad, drawW, botPad);
+    }
+    ctx.restore();
+  } else if (effId === 'cinemaLetterbox') {
+    ctx.save();
+    const barH = Math.round(drawH * Math.min(0.22, 0.115 * Math.max(0.6, intensity)));
+    ctx.fillStyle = '#040407';
+    ctx.fillRect(-drawW / 2, -drawH / 2, drawW, barH);
+    ctx.fillRect(-drawW / 2, drawH / 2 - barH, drawW, barH);
+    ctx.restore();
+  } else if (effId === 'softVignetteRed') {
+    drawVignette(ctx, drawW, drawH, 'rgba(165, 6, 18, {a})', 0.9 * intensity, true);
+  } else if (effId === 'bloodDrip') {
+    ctx.save();
+    drawVignette(ctx, drawW, drawH, 'rgba(120, 0, 8, {a})', 0.78 * intensity, false);
+    const cols = 14;
+    for (let i = 0; i < cols; i += 1) {
+      const rx = -drawW / 2 + ((i + 0.5) / cols) * drawW + (prng(i * 7) - 0.5) * 12;
+      const dropLen = (0.14 + prng(i * 19) * 0.34) * drawH * Math.min(1.4, intensity);
+      const slide = (Math.sin(localTime * 0.9 + i) * 0.08 + 0.95) * dropLen;
+      const rad = 5 + prng(i * 23) * 8;
+      const g = ctx.createLinearGradient(rx, -drawH / 2, rx, -drawH / 2 + slide);
+      g.addColorStop(0, 'rgba(125, 0, 10, 0.92)');
+      g.addColorStop(1, 'rgba(195, 8, 22, 0.85)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.roundRect(rx - rad * 0.55, -drawH / 2, rad * 1.1, slide, rad * 0.55);
+      ctx.fill();
+    }
+    ctx.restore();
+  } else if (effId === 'vhsTrackingError') {
+    ctx.save();
+    const bandY = -drawH / 2 + (((localTime * 0.42 * speed) % 1.2) - 0.1) * drawH;
+    const bandH = Math.max(18, drawH * 0.11 * intensity);
+    ctx.fillStyle = 'rgba(255,255,255,0.16)';
+    ctx.fillRect(-drawW / 2, bandY, drawW, bandH);
+    for (let i = 0; i < 36; i += 1) {
+      const sx = (prng(i * 11 + Math.floor(localTime * 24)) - 0.5) * drawW;
+      const sy = bandY + prng(i * 29 + Math.floor(localTime * 24)) * bandH;
+      ctx.fillStyle = i % 3 === 0 ? 'rgba(0,255,240,0.65)' : 'rgba(255,255,255,0.82)';
+      ctx.fillRect(sx, sy, 10 + prng(i) * 28, 2);
+    }
+    ctx.restore();
+  } else if (effId === 'numberRainBg') {
+    ctx.save();
+    ctx.fillStyle = 'rgba(5, 6, 12, 0.52)';
+    ctx.fillRect(-drawW / 2, -drawH / 2, drawW, drawH);
+    const cols = 7;
+    const rows = 9;
+    const tick = Math.floor(localTime * 9 * speed);
+    const fs = Math.max(12, Math.round(drawW / 22));
+    ctx.font = `700 ${fs}px monospace`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const tokens = ['2882', '3100', '99.4', '0xF4', '1480', '88.1', '4040', '2755', 'A1', '0110', '999+', '0.02'];
+    for (let r = 0; r < rows; r += 1) {
+      for (let c = 0; c < cols; c += 1) {
+        const seed = r * 17 + c * 31 + tick * 7;
+        const x = -drawW * 0.43 + (c / Math.max(1, cols - 1)) * drawW * 0.86;
+        const y = -drawH * 0.43 + (r / Math.max(1, rows - 1)) * drawH * 0.86;
+        const bright = prng(seed) > 0.65;
+        ctx.fillStyle = bright ? 'rgba(255,255,255,0.78)' : 'rgba(175,188,225,0.28)';
+        ctx.fillText(tokens[Math.floor(prng(seed + 3) * tokens.length)], x, y);
+      }
+    }
+    ctx.restore();
+  } else if (effId === 'bgFlicker') {
+    ctx.save();
+    const beatStep = Math.floor(localTime * 16 * speed);
+    if (beatStep % 3 === 0) {
+      ctx.globalCompositeOperation = 'screen';
+      ctx.fillStyle = `rgba(255,255,255,${Math.min(0.45, 0.22 * intensity)})`;
+      ctx.fillRect(-drawW / 2, -drawH / 2, drawW, drawH);
+    }
+    ctx.restore();
   }
 }

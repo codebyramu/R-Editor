@@ -342,6 +342,23 @@ export const EFFECTS = [
   fx('rectilinearToEquirect', 'Rectilinear to equirectangular', 'vr', { param: 'intensity' }),
   fx('stabilization360', '360 Stabilization', 'vr', { param: 'speed' }),
   fx('transform360', '360 Transform', 'vr', { param: 'angle' }),
+
+  // L. Viral CapCut / After Effects Edit Primitives (15)
+  fx('whiteBorderFrame', 'White Border Card', 'basic', { param: 'customColor' }),
+  fx('polaroidCard', 'Polaroid Card Frame', 'basic', { param: 'customColor' }),
+  fx('topazCrisp', 'Topaz / AE Clarity', 'basic', { param: 'intensity' }),
+  fx('cinemaLetterbox', 'Cinema Letterbox', 'camera', { param: 'intensity' }),
+  fx('velocityShake', 'AE Velocity Shake', 'motion', { param: 'speed' }),
+  fx('bassPulse', 'Montagem Bass Pulse', 'motion', { param: 'speed' }),
+  fx('bgFlicker', 'Beat Strobe Flicker', 'motion', { param: 'speed' }),
+  fx('vhsTrackingError', 'VHS Tracking Tear', 'glitch', { param: 'intensity' }),
+  fx('datamoshSmear', 'Datamosh Block Smear', 'glitch', { param: 'intensity' }),
+  fx('auraContrast', 'Sigma / Aura Hard Grade', 'color', { param: 'intensity' }),
+  fx('corruptedSilhouette', 'Corrupted Silhouette', 'color', { param: 'intensity' }),
+  fx('whiteRimOutline', 'Subject Rim Glow', 'lighting', { param: 'customColor' }),
+  fx('softVignetteRed', 'Horror Red Vignette', 'lighting', { param: 'intensity' }),
+  fx('numberRainBg', 'Number / Rating Matrix BG', 'particles', { param: 'speed' }),
+  fx('bloodDrip', 'Blood / Grunge Drip', 'particles', { param: 'intensity' }),
 ];
 
 export const FILTER_MAP = Object.fromEntries(FILTERS.map((f) => [f.id, f]));

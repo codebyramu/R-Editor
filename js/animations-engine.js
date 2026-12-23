@@ -821,16 +821,98 @@ export const KEYFRAME_PRESETS = [
     ...makeWaveKeys('x', d, 0.5, 4.0),
     ...makeWaveKeys('rotation', d, 0.5, 2.5),
   ]),
+
+  // H. CapCut / After Effects Viral Presets (8 -> 70 total presets!)
+  kf('kf_carouselSlideLeft', 'Carousel Gallery Left', 'slideIn', 'Framed card pan: glides in from right and exits left like a gallery swipe', (d) => {
+    const t1 = introDur(d, 0.22, 0.5);
+    const t2 = outroStart(d, 0.22, 0.5);
+    return [
+      { prop: 'x', time: 0, value: 62, interp: 'Exponential', easeDir: 'Ease Out' },
+      { prop: 'x', time: t1, value: 2, interp: 'Cubic', easeDir: 'Ease Out' },
+      { prop: 'x', time: Math.max(t1, t2), value: -2, interp: 'Linear', easeDir: 'Ease In-Out' },
+      { prop: 'x', time: d, value: -62, interp: 'Exponential', easeDir: 'Ease In' },
+      { prop: 'scale', time: 0, value: 0.84, interp: 'Smooth', easeDir: 'Ease Out' },
+      { prop: 'scale', time: t1, value: 0.9, interp: 'Smooth', easeDir: 'Ease Out' },
+    ];
+  }),
+  kf('kf_carouselSlideRight', 'Carousel Gallery Right', 'slideIn', 'Framed card pan: glides in from left and exits right like a gallery swipe', (d) => {
+    const t1 = introDur(d, 0.22, 0.5);
+    const t2 = outroStart(d, 0.22, 0.5);
+    return [
+      { prop: 'x', time: 0, value: -62, interp: 'Exponential', easeDir: 'Ease Out' },
+      { prop: 'x', time: t1, value: -2, interp: 'Cubic', easeDir: 'Ease Out' },
+      { prop: 'x', time: Math.max(t1, t2), value: 2, interp: 'Linear', easeDir: 'Ease In-Out' },
+      { prop: 'x', time: d, value: 62, interp: 'Exponential', easeDir: 'Ease In' },
+      { prop: 'scale', time: 0, value: 0.84, interp: 'Smooth', easeDir: 'Ease Out' },
+      { prop: 'scale', time: t1, value: 0.9, interp: 'Smooth', easeDir: 'Ease Out' },
+    ];
+  }),
+  kf('kf_velocityHitZoom', 'AE Velocity Beat Hit', 'zoom', 'After Effects style sharp velocity zoom kick with micro-rebound', (d) => {
+    const t1 = Math.min(d * 0.28, 0.3);
+    const t2 = Math.min(d * 0.6, 0.65);
+    return [
+      { prop: 'scale', time: 0, value: 1.38, interp: 'Exponential', easeDir: 'Ease Out' },
+      { prop: 'scale', time: t1, value: 0.96, interp: 'Back', easeDir: 'Ease Out' },
+      { prop: 'scale', time: t2, value: 1.02, interp: 'Smooth', easeDir: 'Ease In-Out' },
+    ];
+  }),
+  kf('kf_bassPumpLoop', 'Montagem Bass Pump', 'zoom', 'Heavy sub-bass kick thump scaling across the entire clip', (d) => [
+    ...makeWaveKeys('scale', d, 2.0, 0.08, { base: 1.08, interp: 'Cubic' }),
+  ]),
+  kf('kf_parallaxPush', '2.5D Parallax Push', 'combo', 'Slow dramatic 3D push-in with diagonal drift', (d) => [
+    { prop: 'scale', time: 0, value: 1.04, interp: 'Smooth', easeDir: 'Ease In-Out' },
+    { prop: 'scale', time: d, value: 1.26, interp: 'Smooth', easeDir: 'Ease In-Out' },
+    { prop: 'x', time: 0, value: -4, interp: 'Smooth', easeDir: 'Ease In-Out' },
+    { prop: 'x', time: d, value: 4, interp: 'Smooth', easeDir: 'Ease In-Out' },
+    { prop: 'y', time: 0, value: 2, interp: 'Smooth', easeDir: 'Ease In-Out' },
+    { prop: 'y', time: d, value: -3, interp: 'Smooth', easeDir: 'Ease In-Out' },
+  ]),
+  kf('kf_watermarkSlam', 'Watermark Stamp Slam', 'combo', 'Heavy scale slam (2.4x -> 1.0x) + fade punch for logos/tags', (d) => {
+    const t1 = Math.min(d * 0.35, 0.32);
+    return [
+      { prop: 'scale', time: 0, value: 2.35, interp: 'Exponential', easeDir: 'Ease Out' },
+      { prop: 'scale', time: t1, value: 1.0, interp: 'Back', easeDir: 'Ease Out' },
+      { prop: 'opacity', time: 0, value: 0, interp: 'Linear', easeDir: 'Ease Out' },
+      { prop: 'opacity', time: Math.min(t1, 0.14), value: 0.92, interp: 'Linear', easeDir: 'Ease Out' },
+    ];
+  }),
+  kf('kf_horrorCreepIn', 'Horror Creep Push', 'zoom', 'Unsettling slow creep zoom with slight dread tilt', (d) => [
+    { prop: 'scale', time: 0, value: 1.0, interp: 'Smooth', easeDir: 'Ease In' },
+    { prop: 'scale', time: d, value: 1.32, interp: 'Smooth', easeDir: 'Ease In' },
+    { prop: 'rotation', time: 0, value: 0, interp: 'Smooth', easeDir: 'Ease In-Out' },
+    { prop: 'rotation', time: d, value: -4, interp: 'Smooth', easeDir: 'Ease In-Out' },
+  ]),
+  kf('kf_flashPulseLoop', 'Beat Flash Spike', 'fadeFlash', 'Rapid beat-synced exposure flashes across the clip', (d) =>
+    makeWaveKeys('exposure', d, 3.5, 42, { base: 118, interp: 'Linear' }),
+  ),
 ];
 
 export const KEYFRAME_PRESET_MAP = Object.fromEntries(KEYFRAME_PRESETS.map((p) => [p.id, p]));
 
-export function applyKeyframePreset(clip, presetId, { replaceExisting = true } = {}) {
+const KEYFRAME_PROP_BASELINES = {
+  x: 0,
+  y: 0,
+  z: 0,
+  scale: 1,
+  rotation: 0,
+  opacity: 1,
+  exposure: 100,
+  contrast: 100,
+  saturation: 100,
+};
+
+export function applyKeyframePreset(
+  clip,
+  presetId,
+  { replaceExisting = true, intensity = 1, durationScale = 1 } = {},
+) {
   const preset = KEYFRAME_PRESET_MAP[presetId];
   if (!clip || !preset) return null;
   const dur = Math.max(0.2, Number(clip.duration) || 1);
   const offset = Number(clip.motionOffset) || 0;
   const rawKeys = preset.buildKeys(dur) || [];
+  const ampScale = Math.max(0.2, Math.min(2.5, Number(intensity) || 1));
+  const timeScale = Math.max(0.25, Math.min(3.0, Number(durationScale) || 1));
 
   clip.keyframes = replaceExisting ? {} : (clip.keyframes || {});
   const touchedProps = new Set();
@@ -841,10 +923,18 @@ export function applyKeyframePreset(clip, presetId, { replaceExisting = true } =
       clip.keyframes[prop] = [];
       touchedProps.add(prop);
     }
-    const clampedRel = Math.max(0, Math.min(dur, Number(item.time) || 0));
+    const base = KEYFRAME_PROP_BASELINES[prop] ?? 0;
+    const rawVal = Number(item.value);
+    const scaledVal = prop === 'opacity'
+      ? Math.max(0, Math.min(1, base + (rawVal - base) * ampScale))
+      : prop === 'scale'
+        ? Math.max(0.05, base + (rawVal - base) * ampScale)
+        : base + (rawVal - base) * ampScale;
+
+    const scaledRel = Math.max(0, Math.min(dur, (Number(item.time) || 0) * timeScale));
     clip.keyframes[prop].push({
-      time: +(offset + clampedRel).toFixed(3),
-      value: Number(item.value),
+      time: +(offset + scaledRel).toFixed(3),
+      value: +scaledVal.toFixed(3),
       interp: item.interp || 'Smooth',
       easeDir: item.easeDir || 'Ease In-Out',
       ...(item.bezier ? { bezier: { ...item.bezier } } : {}),
@@ -854,11 +944,21 @@ export function applyKeyframePreset(clip, presetId, { replaceExisting = true } =
     clip.keyframes[prop].sort((a, b) => a.time - b.time);
   }
   clip.activeKeyframePreset = preset.id;
-  return { presetId: preset.id, label: preset.label, props: [...touchedProps] };
+  clip.keyframeIntensity = +ampScale.toFixed(2);
+  clip.keyframeDurationScale = +timeScale.toFixed(2);
+  return {
+    presetId: preset.id,
+    label: preset.label,
+    props: [...touchedProps],
+    intensity: clip.keyframeIntensity,
+    durationScale: clip.keyframeDurationScale,
+  };
 }
 
 export function clearClipKeyframes(clip) {
   if (!clip) return;
   delete clip.keyframes;
   delete clip.activeKeyframePreset;
+  delete clip.keyframeIntensity;
+  delete clip.keyframeDurationScale;
 }

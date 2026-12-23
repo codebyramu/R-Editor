@@ -25,9 +25,10 @@ import { getEffectStack, getFilterStack } from './effect-stacks.js';
 export { EFFECTS, EFFECT_CATEGORIES, EFFECT_MAP, FILTERS, FILTER_CATEGORIES, FILTER_MAP, FILTER_SETS };
 
 const PIXEL_EFFECT_IDS = new Set([
-  'sharpen', 'unsharpMask', 'deconvolution', 'smooth', 'edgeDetection', 'outline', 'edgeGlow', 'neonGlow', 'glowOutlineOnly',
+  'sharpen', 'unsharpMask', 'deconvolution', 'topazCrisp', 'auraContrast', 'corruptedSilhouette',
+  'smooth', 'edgeDetection', 'outline', 'edgeGlow', 'neonGlow', 'glowOutlineOnly', 'whiteRimOutline',
   'emboss', 'bevel', 'invert', 'negative', 'bloom', 'rgbSplit', 'chromatic', 'chromaticShift',
-  'pixelation', 'mosaic', 'retroGraphics', 'pixelSorting', 'digitalNoise', 'tvStatic', 'datamosh',
+  'pixelation', 'mosaic', 'retroGraphics', 'pixelSorting', 'digitalNoise', 'tvStatic', 'datamosh', 'datamoshSmear',
   'posterize', 'solarize', 'threshold', 'comic', 'cartoon', 'pencilSketch', 'oilPainting',
   'watercolor', 'halftone', 'dithering', 'duotone', 'tritone', 'thermalVision', 'xrayStyle',
   'infraredStyle', 'colorIsolation', 'selectiveColor', 'colorReplacement', 'technicolor', 'hslControls', 'levels', 'ntscEffect',
@@ -65,9 +66,15 @@ export function buildClipCssFilter(clip, localTime) {
     else if (effId === 'colorCycling') parts.push(`hue-rotate(${Math.round(localTime * 220 * speed)}deg) saturate(135%)`);
     else if (effId === 'glow' || effId === 'outerGlow') parts.push(`brightness(${108 + 12 * intensity}%) saturate(124%)`);
     else if (effId === 'diffusion') parts.push(`brightness(${106 + 8 * intensity}%) contrast(96%)`);
+    else if (effId === 'topazCrisp') parts.push(`contrast(${Math.round(112 + 12 * intensity)}%) saturate(${Math.round(108 + 10 * intensity)}%)`);
+    else if (effId === 'auraContrast') parts.push(`contrast(${Math.round(138 + 20 * intensity)}%) saturate(${Math.round(Math.max(45, 86 - 12 * intensity))}%) brightness(${Math.round(92)}%)`);
+    else if (effId === 'corruptedSilhouette') parts.push('contrast(210%) saturate(38%) brightness(64%)');
     else if (effId === 'exposureFlicker' || effId === 'digitalFlicker') {
       const fl = 75 + 45 * Math.abs(Math.sin(localTime * 16 * speed));
       parts.push(`brightness(${Math.round(fl)}%)`);
+    } else if (effId === 'bgFlicker') {
+      const phase = Math.floor(localTime * 16 * speed) % 3;
+      parts.push(phase === 0 ? 'brightness(165%) contrast(140%)' : phase === 1 ? 'brightness(55%) contrast(165%)' : 'contrast(130%)');
     }
   }
 

@@ -40,8 +40,10 @@ import {
   EMOJI_CATEGORIES,
   SOUND_EFFECTS_LIST,
   STARTER_INTROS,
+  VIRAL_HUD_ELEMENTS,
   drawAnimatedIntroTemplate,
   drawCalloutGraphic,
+  drawViralHudElement,
   previewSoundEffect,
 } from './elements-library.js';
 import { TRACK_BLEND_MODES } from './timeline.js';
@@ -79,19 +81,21 @@ export function renderElementsDrawer({
   state,
   onInsertEmoji,
   onInsertCallout,
+  onInsertViralHud,
   onInsertSfx,
   onInsertStarterIntro,
   onInsertRawrIntro,
   onInsertTextTemplate,
 }) {
   const tabs = [
+    { id: 'viralHud', label: `Viral HUDs (${VIRAL_HUD_ELEMENTS.length})` },
     { id: 'emojis', label: 'Emojis (1,199)' },
     { id: 'callouts', label: 'Graphics (17)' },
     { id: 'sfx', label: 'Sounds (20)' },
     { id: 'intros', label: 'Intros (9)' },
     { id: 'animText', label: 'Anim Text (4)' },
   ];
-  if (!state.elementsSubTab) state.elementsSubTab = 'emojis';
+  if (!state.elementsSubTab) state.elementsSubTab = 'viralHud';
   if (!state.emojiCat) state.emojiCat = 'all';
   if (state.elementsSearch === undefined) state.elementsSearch = '';
   if (!state.emojiPageSize) state.emojiPageSize = 96;
@@ -174,6 +178,22 @@ export function renderElementsDrawer({
         });
         results.appendChild(more);
       }
+    } else if (state.elementsSubTab === 'viralHud') {
+      const grid = document.createElement('div');
+      grid.className = 'tile-grid-2';
+      VIRAL_HUD_ELEMENTS.filter((h) => `${h.label} ${h.desc}`.toLowerCase().includes(q)).forEach((hud) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'visual-tile';
+        btn.title = hud.desc;
+        btn.innerHTML = `<canvas width="144" height="82" class="preview-mini-canvas"></canvas><span class="visual-tile-label"><strong>${hud.label}</strong><br>${hud.desc}</span>`;
+        startHoverCanvasLoop(btn.querySelector('canvas'), (ctx, w, h, t) =>
+          drawViralHudElement(ctx, { hudId: hud.id, eras: hud.eras, text: hud.text, topLeft: hud.topLeft, topRight: hud.topRight, color: hud.color }, w, h, t % 3, 3),
+        );
+        btn.addEventListener('click', () => onInsertViralHud?.(hud));
+        grid.appendChild(btn);
+      });
+      results.appendChild(grid);
     } else if (state.elementsSubTab === 'callouts') {
       const grid = document.createElement('div');
       grid.className = 'tile-grid-2';
@@ -390,36 +410,99 @@ export function renderTransitionsDrawer({ body, state, clip, commitHistory, rend
   populate();
 }
 
-export function renderAnimationsPanel({ body, clip, commitHistory, onUpdate, buildRangeControl }) {
+export function renderAnimationsPanel({ body, clip, commitHistory, onUpdate, buildRangeControl, onPreviewClip, onSwitchWorkspace }) {
   body.innerHTML = '';
 
-  // 1. 62 Predefined Keyframe Presets (searchable + category-filtered, writes real clip.keyframes)
   const kfSection = document.createElement('div');
   kfSection.className = 'content-group-box';
   const hasKf = clip.keyframes && Object.values(clip.keyframes).some((arr) => Array.isArray(arr) && arr.length);
+  let stackMode = Boolean(clip._kfStackMode);
+
   kfSection.innerHTML = `
     <div class="section-header-row">
       <span>Keyframe Presets (${KEYFRAME_PRESETS.length})</span>
-      ${hasKf ? '<button type="button" class="mini-pill-btn" id="btn-clear-kf-presets" title="Clear generated keyframes">Clear</button>' : ''}
+      <div class="filter-pills" style="gap:4px;">
+        <button type="button" class="mini-pill-btn" id="btn-kf-preview" title="Play selected clip to preview motion">Play Clip</button>
+        <button type="button" class="mini-pill-btn" id="btn-kf-curves" title="Open curve editor below timeline">Curves</button>
+        <button type="button" class="mini-pill-btn${stackMode ? ' active' : ''}" id="btn-kf-stack" title="Stack multiple presets instead of replacing">${stackMode ? '+ Stacking' : 'Replace'}</button>
+        ${hasKf ? '<button type="button" class="mini-pill-btn" id="btn-clear-kf-presets" title="Clear generated keyframes">Clear</button>' : ''}
+      </div>
     </div>
     <div class="search-box" style="margin-bottom:6px;">
-      <span>🔍</span>
-      <input type="text" id="kf-preset-search" placeholder="Search ${KEYFRAME_PRESETS.length} keyframe presets (slide, zoom, wiggle…)">
+      <span>Search</span>
+      <input type="text" id="kf-preset-search" placeholder="Search ${KEYFRAME_PRESETS.length} presets (slide, carousel, zoom, wiggle, bass…)">
     </div>
     <div class="filter-pills" id="kf-cat-pills" style="gap:4px;margin-bottom:6px;"></div>
     <div class="tile-grid-2" id="kf-preset-grid" style="max-height:260px;overflow-y:auto;"></div>
+    <div id="kf-tuning-box" style="margin-top:8px;"></div>
   `;
 
   let kfQuery = '';
   let kfCat = 'all';
   const pillsRow = kfSection.querySelector('#kf-cat-pills');
   const kfGrid = kfSection.querySelector('#kf-preset-grid');
+  const tuningBox = kfSection.querySelector('#kf-tuning-box');
+  const stackBtn = kfSection.querySelector('#btn-kf-stack');
+
+  kfSection.querySelector('#btn-kf-preview')?.addEventListener('click', () => onPreviewClip?.());
+  kfSection.querySelector('#btn-kf-curves')?.addEventListener('click', () => onSwitchWorkspace?.('curve'));
+  stackBtn?.addEventListener('click', () => {
+    stackMode = !stackMode;
+    clip._kfStackMode = stackMode;
+    stackBtn.classList.toggle('active', stackMode);
+    stackBtn.textContent = stackMode ? '+ Stacking' : 'Replace';
+  });
   kfSection.querySelector('#btn-clear-kf-presets')?.addEventListener('click', () => {
     commitHistory();
     clearClipKeyframes(clip);
-    renderAnimationsPanel({ body, clip, commitHistory, onUpdate, buildRangeControl });
+    renderAnimationsPanel({ body, clip, commitHistory, onUpdate, buildRangeControl, onPreviewClip, onSwitchWorkspace });
     onUpdate();
   });
+
+  const renderTuning = () => {
+    tuningBox.innerHTML = '';
+    if (!clip.activeKeyframePreset) return;
+    const strengthPct = Math.round((clip.keyframeIntensity ?? 1) * 100);
+    const speedPct = Math.round((1 / Math.max(0.25, clip.keyframeDurationScale ?? 1)) * 100);
+    tuningBox.append(
+      buildRangeControl({
+        label: 'Preset Strength',
+        min: 30,
+        max: 200,
+        step: 5,
+        value: strengthPct,
+        unit: '%',
+        onChangeCommit: commitHistory,
+        onInput: (val) => {
+          applyKeyframePreset(clip, clip.activeKeyframePreset, {
+            replaceExisting: !stackMode,
+            intensity: val / 100,
+            durationScale: clip.keyframeDurationScale ?? 1,
+          });
+          onUpdate();
+        },
+      }),
+      buildRangeControl({
+        label: 'Animation Speed',
+        min: 40,
+        max: 220,
+        step: 5,
+        value: speedPct,
+        unit: '%',
+        onChangeCommit: commitHistory,
+        onInput: (val) => {
+          applyKeyframePreset(clip, clip.activeKeyframePreset, {
+            replaceExisting: !stackMode,
+            intensity: clip.keyframeIntensity ?? 1,
+            durationScale: +(100 / Math.max(40, val)).toFixed(2),
+          });
+          onUpdate();
+        },
+      }),
+    );
+  };
+
+  const catLabelMap = Object.fromEntries(KEYFRAME_PRESET_CATEGORIES.map((c) => [c.id, c.label]));
 
   const renderKfGrid = () => {
     kfGrid.innerHTML = '';
@@ -431,13 +514,21 @@ export function renderAnimationsPanel({ body, clip, commitHistory, onUpdate, bui
     for (const p of filtered) {
       const b = document.createElement('button');
       b.type = 'button';
-      b.className = `visual-tile${clip.activeKeyframePreset === p.id ? ' active' : ''}`;
+      b.className = `visual-tile kf-preset-card${clip.activeKeyframePreset === p.id ? ' active' : ''}`;
       b.title = p.description;
-      b.innerHTML = `<div class="visual-tile-box" style="min-height:36px;padding:4px 6px;font-size:11.5px;">${p.label}</div>`;
+      b.innerHTML = `
+        <div class="visual-tile-box kf-preset-box">
+          <span class="kf-preset-title">${p.label}</span>
+          <span class="kf-preset-meta">${catLabelMap[p.category] || p.category}</span>
+        </div>`;
       b.addEventListener('click', () => {
         commitHistory();
-        applyKeyframePreset(clip, p.id);
-        renderAnimationsPanel({ body, clip, commitHistory, onUpdate, buildRangeControl });
+        applyKeyframePreset(clip, p.id, {
+          replaceExisting: !stackMode,
+          intensity: clip.keyframeIntensity ?? 1,
+          durationScale: clip.keyframeDurationScale ?? 1,
+        });
+        renderAnimationsPanel({ body, clip, commitHistory, onUpdate, buildRangeControl, onPreviewClip, onSwitchWorkspace });
         onUpdate();
       });
       kfGrid.appendChild(b);
@@ -450,12 +541,15 @@ export function renderAnimationsPanel({ body, clip, commitHistory, onUpdate, bui
   const renderKfCats = () => {
     pillsRow.innerHTML = '';
     for (const cat of KEYFRAME_PRESET_CATEGORIES) {
+      const count = cat.id === 'all'
+        ? KEYFRAME_PRESETS.length
+        : KEYFRAME_PRESETS.filter((p) => p.category === cat.id).length;
       const p = document.createElement('button');
       p.type = 'button';
       p.className = `filter-pill${kfCat === cat.id ? ' active' : ''}`;
       p.style.padding = '3px 7px';
       p.style.fontSize = '11px';
-      p.textContent = cat.label;
+      p.textContent = `${cat.label} (${count})`;
       p.addEventListener('click', () => {
         kfCat = cat.id;
         renderKfCats();
@@ -470,6 +564,7 @@ export function renderAnimationsPanel({ body, clip, commitHistory, onUpdate, bui
   });
   renderKfCats();
   renderKfGrid();
+  renderTuning();
 
   const mkSlot = (title, presets, keyProp, durProp) => {
     const box = document.createElement('div');
@@ -484,7 +579,7 @@ export function renderAnimationsPanel({ body, clip, commitHistory, onUpdate, bui
       b.addEventListener('click', () => {
         commitHistory();
         clip[keyProp] = p.id;
-        renderAnimationsPanel({ body, clip, commitHistory, onUpdate, buildRangeControl });
+        renderAnimationsPanel({ body, clip, commitHistory, onUpdate, buildRangeControl, onPreviewClip, onSwitchWorkspace });
         onUpdate();
       });
       grid.appendChild(b);
@@ -504,12 +599,16 @@ export function renderAnimationsPanel({ body, clip, commitHistory, onUpdate, bui
     return box;
   };
 
-  body.append(
-    kfSection,
+  const slotsDetails = document.createElement('details');
+  slotsDetails.className = 'content-group-box';
+  slotsDetails.innerHTML = '<summary class="details-summary">Simple In / Loop / Out Slots</summary>';
+  slotsDetails.append(
     mkSlot(`Intro (In) Animation (${INTRO_PRESETS.length - 1} + None)`, INTRO_PRESETS, 'animIn', 'animInDur'),
     mkSlot(`Motion / Loop Animation (${LOOP_PRESETS.length - 1} + None)`, LOOP_PRESETS, 'animLoop', null),
     mkSlot(`Outro (Out) Animation (${OUTRO_PRESETS.length - 1} + None)`, OUTRO_PRESETS, 'animOut', 'animOutDur'),
   );
+
+  body.append(kfSection, slotsDetails);
 }
 
 export function renderFiltersPanel({ writeProperty, body, state, clip, thumbSource, cacheKey, renderCatalogThumbnail, commitHistory, onUpdate, buildRangeControl, showToast }) {

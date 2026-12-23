@@ -57,6 +57,7 @@ import {
 import { TRACK_BLEND_MODES } from './timeline.js';
 import { getEffectStack, toggleEffectStack } from './effect-stacks.js';
 import { initAgentMode } from './agent-ui.js';
+import { VIRAL_STYLE_RECIPES, applyViralStyleRecipe, beatSplitAndAnimateClip } from './viral-styles.js';
 
 const TEXT_STYLES = [
   { id: 'plain', label: 'Text', group: 'Plain text', content: 'Your text here', fontSize: 50, color: '#ffffff', animation: 'fade', y: 0 },
@@ -66,6 +67,9 @@ const TEXT_STYLES = [
   { id: 'button', label: 'Button', group: 'Text styles', content: 'Subscribe', fontSize: 34, color: '#090911', bgEnabled: true, bgColor: '#ffffff', animation: 'zoom', y: 28 },
   { id: 'bubble', label: 'Bubble', group: 'Text styles', content: 'Bubble', fontSize: 58, color: '#b7eb34', outlineWidth: 5, outlineColor: '#14141d', animation: 'fade', y: 0 },
   { id: 'retro', label: 'RETRO', group: 'Text styles', content: 'RETRO', fontSize: 64, color: '#ffca69', outlineWidth: 4, outlineColor: '#7611f0', animation: 'slideUp', y: -20 },
+  { id: 'impactPop', label: 'IMPACT POP', group: 'Text styles', content: 'STRONGEST', fontFamily: 'Impact, sans-serif', fontSize: 72, color: '#ffffff', outlineWidth: 5, outlineColor: '#090911', shadowBlur: 16, animation: 'zoom', y: 24 },
+  { id: 'horrorWarning', label: 'HORROR ALERT', group: 'Text styles', content: 'WATCHING YOU!!', fontFamily: 'Impact, sans-serif', fontSize: 62, color: '#ff2b3d', outlineWidth: 4, outlineColor: '#050508', shadowBlur: 18, animation: 'fade', y: 32 },
+  { id: 'watermarkStamp', label: 'WATERMARK', group: 'Text styles', content: '@RAMU.EDITS', fontFamily: '"Segoe UI", sans-serif', fontSize: 32, color: '#ffffff', shadowBlur: 10, animation: 'fade', y: 38 },
   { id: 'typewriter', label: 'Typewriter', group: 'Title', content: 'Typewriter title', fontSize: 46, color: '#ffffff', animation: 'typewriter', y: 0 },
   { id: 'subtitle', label: 'Subtitle', group: 'Title', content: 'Clean bottom subtitle', fontSize: 32, color: '#f5f5fa', bgEnabled: true, bgColor: 'rgba(9, 9, 17, 0.78)', animation: 'fade', y: 36 },
 ];
@@ -917,7 +921,7 @@ function addTextClip(preset, { track = 'text', start = state.currentTime, x = 0,
       content: preset.content,
       secondaryText: preset.secondaryText || '',
       stylePreset: preset.stylePreset || preset.id || 'plain',
-      fontFamily: preset.id === 'typewriter' ? '"Courier New", monospace' : '"Segoe UI Variable", "Segoe UI", sans-serif',
+      fontFamily: preset.fontFamily || (preset.id === 'typewriter' ? '"Courier New", monospace' : '"Segoe UI Variable", "Segoe UI", sans-serif'),
       fontSize: preset.fontSize || 48,
       lineHeight: 1.24,
       fontWeight: '700',
@@ -1608,6 +1612,46 @@ function renderLeftDrawer() {
       state,
       onInsertEmoji: (em) => addElementClip(`${em.char} Emoji`, { kind: 'emoji', char: em.char }, 'overlay', 3.5),
       onInsertCallout: (g) => addElementClip(g.label, { kind: 'callout', graphicId: g.id }, 'overlay', 4.0),
+      onInsertViralHud: (hud) => {
+        commitHistory();
+        const clip = {
+          id: uid('el'),
+          label: hud.label,
+          mediaType: 'image',
+          track: 'overlay',
+          start: state.currentTime,
+          duration: hud.defaultDur || 4.0,
+          x: 0,
+          y: hud.defaultY ?? 0,
+          scale: 100,
+          rotation: 0,
+          opacity: 1,
+          blendMode: 'source-over',
+          filterPreset: 'none',
+          effectPreset: 'none',
+          animIn: 'popIn',
+          animLoop: 'none',
+          animOut: 'fadeOut',
+          animInDur: 0.35,
+          animOutDur: 0.35,
+          fadeIn: 0,
+          fadeOut: 0,
+          transitionIn: { type: 'none', duration: 0.5 },
+          elementData: {
+            kind: 'viralHud',
+            hudId: hud.id,
+            eras: hud.eras,
+            text: hud.text,
+            topLeft: hud.topLeft,
+            topRight: hud.topRight,
+            color: hud.color,
+          },
+        };
+        insertClip(clip);
+        state.activeRightTab = 'animations';
+        finishEdit();
+        showToast(`Inserted "${hud.label}" overlay at ${state.currentTime.toFixed(1)}s`, 'success');
+      },
       onInsertSfx: async (sfx) => {
         const url = getSoundEffectWavUrl(sfx.id);
         const res = await fetch(url);
@@ -1651,6 +1695,59 @@ function renderLeftDrawer() {
   }
 
   if (tab === 'templates') {
+    const viralBox = document.createElement('div');
+    viralBox.className = 'content-group-box';
+    viralBox.innerHTML = `
+      <div class="section-header-row"><span>Viral CapCut / AE Edit Styles (1-Click Apply)</span></div>
+      <div class="viral-opts-grid">
+        <input type="text" class="select-field" id="viral-opt-title" placeholder="Title / Text (optional)" value="${state.viralTitleOpt || ''}">
+        <input type="number" class="select-field" id="viral-opt-bpm" min="60" max="220" placeholder="BPM" value="${state.viralBpmOpt || 132}" title="Beat BPM for flash/velocity cuts">
+      </div>
+      <div class="tile-grid-1" id="viral-recipes-list" style="margin-top:8px;"></div>
+    `;
+    viralBox.querySelector('#viral-opt-title').addEventListener('input', (e) => { state.viralTitleOpt = e.target.value; });
+    viralBox.querySelector('#viral-opt-bpm').addEventListener('input', (e) => { state.viralBpmOpt = Number(e.target.value) || 132; });
+    const vList = viralBox.querySelector('#viral-recipes-list');
+    for (const rec of VIRAL_STYLE_RECIPES) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'viral-style-card';
+      card.innerHTML = `
+        <div class="viral-style-head">
+          <strong>${rec.label}</strong>
+          <span class="viral-style-badge">${rec.badge}</span>
+        </div>
+        <span class="viral-style-desc">${rec.description}</span>
+      `;
+      card.addEventListener('click', () => {
+        const clip = getSelectedClip() || state.project.clips.find((c) => c.mediaType !== 'audio' && !c.track.startsWith('text'));
+        if (!clip) {
+          showToast('Add or select a video or image clip on the timeline first', 'info');
+          return;
+        }
+        commitHistory();
+        const res = applyViralStyleRecipe({
+          project: state.project,
+          targetClip: clip,
+          styleId: rec.id,
+          options: {
+            bpm: Number(state.viralBpmOpt) || rec.defaultBpm,
+            titleText: state.viralTitleOpt?.trim() || undefined,
+          },
+          uidFn: uid,
+          ownerOf,
+          startOf,
+        });
+        if (!res.ok) {
+          showToast(res.error, 'error');
+          return;
+        }
+        finishEdit();
+        showToast(`Applied ${rec.label}! Hit Play to preview.`, 'success');
+      });
+      vList.appendChild(card);
+    }
+
     const hStarter = document.createElement('div');
     hStarter.className = 'section-header-row';
     hStarter.innerHTML = '<span>Starter Intros (One-Click Insert at Playhead)</span>';
@@ -1695,7 +1792,7 @@ function renderLeftDrawer() {
       btn.addEventListener('click', () => applyStarterTemplate(tpl));
       grid.appendChild(btn);
     }
-    body.append(hStarter, gStarter, hRawr, gRawr, hFull, grid);
+    body.append(viralBox, hStarter, gStarter, hRawr, gRawr, hFull, grid);
     return;
   }
 
@@ -1952,7 +2049,21 @@ function renderRightRailAndDrawer() {
     }
     if(state.camera)return;
     const presets=document.createElement('div');body.append(presets);
-    renderAnimationsPanel({ body:presets, clip, commitHistory, onUpdate, buildRangeControl });
+    renderAnimationsPanel({
+      body: presets,
+      clip,
+      commitHistory,
+      onUpdate,
+      buildRangeControl,
+      onPreviewClip: () => {
+        seekTo(startOf(clip));
+        setPlaying(true);
+      },
+      onSwitchWorkspace: (mode) => {
+        state.workspaceMode = mode;
+        renderMotionPanel();
+      },
+    });
     return;
   }
 
@@ -2369,7 +2480,32 @@ function renderRightRailAndDrawer() {
         onUpdate();
       });
     });
-    body.append(presetBox, speedCtrl, durCtrl, rampBox);
+    const beatCutBox = document.createElement('div');
+    beatCutBox.className = 'content-group-box';
+    beatCutBox.innerHTML = `
+      <div class="section-header-row"><span>Beat-Sync &amp; Flash Cutter</span></div>
+      <div class="filter-pills">
+        <button type="button" class="mini-pill-btn active" id="btn-beat-velocity">AE Velocity Beat Cuts</button>
+        <button type="button" class="mini-pill-btn active" id="btn-beat-flash">4-Frame Flash Strobe</button>
+        <button type="button" class="mini-pill-btn" id="btn-beat-carousel">Carousel Card Splits</button>
+      </div>
+      <span class="visual-tile-label" style="margin-top:4px;display:block;">Splits the selected clip on beats with automatic shakes, strobes, or card pans.</span>
+    `;
+    const runBeatCut = (mode, opts) => {
+      if (clip.mediaType === 'audio') {
+        showToast('Select a visual or video clip to beat-cut', 'info');
+        return;
+      }
+      commitHistory();
+      const res = beatSplitAndAnimateClip({ clip, owner: ownerOf(clip), mode, uidFn: uid, ...opts });
+      finishEdit();
+      showToast(`Created ${res.slicesCreated} beat-synced slices (${res.intervalSec}s intervals)`, 'success');
+    };
+    beatCutBox.querySelector('#btn-beat-velocity').addEventListener('click', () => runBeatCut('velocity', { bpm: Number(state.viralBpmOpt) || 132 }));
+    beatCutBox.querySelector('#btn-beat-flash').addEventListener('click', () => runBeatCut('flash', { framesPerCut: 5 }));
+    beatCutBox.querySelector('#btn-beat-carousel').addEventListener('click', () => runBeatCut('carousel', { bpm: 90 }));
+
+    body.append(presetBox, speedCtrl, durCtrl, rampBox, beatCutBox);
     return;
   }
 
@@ -2687,6 +2823,10 @@ function renderMotionPanel() {
     select: (clip, camera, extend, preserve) => {
       choose(clip, camera, extend, preserve);
       finishEdit(false);
+    },
+    play: (fromTime) => {
+      seekTo(fromTime);
+      setPlaying(true);
     },
     seek: (t, refresh = true) => {
       setPlaying(false);

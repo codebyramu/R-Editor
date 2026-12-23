@@ -264,6 +264,66 @@ export function processPixelEffect(sourceEl, w, h, clip, localTime) {
   return runPixelPass(sourceEl, w, h, (data, bw, bh) => {
     // A. Basic pixel kernels
     if (effId === 'sharpen') applyConvolution3x3(data, bw, bh, [0, -1, 0, -1, 5, -1, 0, -1, 0], 0, Math.min(1, 0.7 * intensity));
+    else if (effId === 'topazCrisp') {
+      applyConvolution3x3(data, bw, bh, [-1, -1, -1, -1, 9, -1, -1, -1, -1], 0, Math.min(0.85, 0.55 * intensity));
+      for (let i = 0; i < data.length; i += 4) {
+        data[i] = clamp255(128 + (data[i] - 128) * 1.14);
+        data[i + 1] = clamp255(128 + (data[i + 1] - 128) * 1.14);
+        data[i + 2] = clamp255(128 + (data[i + 2] - 128) * 1.14);
+      }
+    } else if (effId === 'auraContrast') {
+      applyConvolution3x3(data, bw, bh, [0, -1, 0, -1, 5, -1, 0, -1, 0], 0, 0.45);
+      for (let i = 0; i < data.length; i += 4) {
+        const l = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+        const lift = l < 48 ? 0.45 : l > 180 ? 1.12 : 1.0;
+        data[i] = clamp255((128 + (data[i] - 128) * 1.25) * lift * 0.94);
+        data[i + 1] = clamp255((128 + (data[i + 1] - 128) * 1.25) * lift * 0.99);
+        data[i + 2] = clamp255((128 + (data[i + 2] - 128) * 1.28) * lift * 1.06);
+      }
+    } else if (effId === 'corruptedSilhouette') {
+      const cut = 110 + (1 - Math.min(1.5, intensity)) * 30;
+      for (let i = 0; i < data.length; i += 4) {
+        const l = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+        if (l < cut) {
+          data[i] = clamp255(6 + (l / Math.max(1, cut)) * 22);
+          data[i + 1] = 4;
+          data[i + 2] = 8;
+        } else if (l > 215) {
+          data[i] = 248;
+          data[i + 1] = 235;
+          data[i + 2] = 235;
+        } else {
+          data[i] = clamp255((l - cut) * 1.9);
+          data[i + 1] = clamp255((l - cut) * 0.35);
+          data[i + 2] = clamp255((l - cut) * 0.4);
+        }
+      }
+    } else if (effId === 'whiteRimOutline') {
+      const rgb = hexToRgb(clip.customColor || '#ffffff');
+      const src = new Uint8ClampedArray(data);
+      const gain = 0.65 * Math.max(0.5, intensity);
+      for (let y = 1; y < bh - 1; y += 1) {
+        for (let x = 1; x < bw - 1; x += 1) {
+          const idx = (y * bw + x) * 4;
+          if (src[idx + 3] < 20) continue;
+          const lIdx = (y * bw + (x - 1)) * 4;
+          const rIdx = (y * bw + (x + 1)) * 4;
+          const uIdx = ((y - 1) * bw + x) * 4;
+          const dIdx = ((y + 1) * bw + x) * 4;
+          const lum = (k) => 0.299 * src[k] + 0.587 * src[k + 1] + 0.114 * src[k + 2];
+          const gx = Math.abs(lum(rIdx) - lum(lIdx));
+          const gy = Math.abs(lum(dIdx) - lum(uIdx));
+          const edgeAlphaMiss = (src[lIdx + 3] < 25 || src[rIdx + 3] < 25 || src[uIdx + 3] < 25 || src[dIdx + 3] < 25) ? 140 : 0;
+          const mag = Math.min(255, Math.hypot(gx, gy) * gain + edgeAlphaMiss);
+          if (mag > 42) {
+            const w = Math.min(1, (mag - 42) / 130);
+            data[idx] = clamp255(src[idx] * (1 - w) + rgb[0] * w);
+            data[idx + 1] = clamp255(src[idx + 1] * (1 - w) + rgb[1] * w);
+            data[idx + 2] = clamp255(src[idx + 2] * (1 - w) + rgb[2] * w);
+          }
+        }
+      }
+    }
     else if (effId === 'unsharpMask') applyConvolution3x3(data, bw, bh, [-1, -1, -1, -1, 9, -1, -1, -1, -1], 0, Math.min(1, 0.45 * intensity));
     else if (effId === 'smooth') applyConvolution3x3(data, bw, bh, [1/9, 1/9, 1/9, 1/9, 1/9, 1/9, 1/9, 1/9, 1/9], 0, Math.min(1, 0.8 * intensity));
     else if (effId === 'edgeDetection') applyConvolution3x3(data, bw, bh, [-1, -1, -1, -1, 8, -1, -1, -1, -1], 0, 1);
@@ -322,17 +382,21 @@ export function processPixelEffect(sourceEl, w, h, clip, localTime) {
           data[i] = clamp255(data[i] + v); data[i + 1] = clamp255(data[i + 1] + v); data[i + 2] = clamp255(data[i + 2] + v);
         }
       }
-    } else if (effId === 'datamosh') {
+    } else if (effId === 'datamosh' || effId === 'datamoshSmear') {
       const src = new Uint8ClampedArray(data);
-      const block = 14;
+      const block = effId === 'datamoshSmear' ? 20 : 14;
+      const smearAmp = (effId === 'datamoshSmear' ? 42 : 24) * intensity;
       for (let y = 0; y < bh; y += 1) {
-        const bandShift = Math.sin(Math.floor(y / block) * 3.1 + localTime * 8) > 0.2 ? Math.round(Math.sin(y * 0.1 + localTime * 12) * 24 * intensity) : 0;
+        const band = Math.floor(y / block);
+        const bandShift = Math.sin(band * 3.1 + localTime * 9) > 0.15 ? Math.round(Math.sin(y * 0.09 + localTime * 13) * smearAmp) : 0;
+        const holdY = effId === 'datamoshSmear' && (band % 4 === 1) ? Math.max(0, band * block - block) : y;
         for (let x = 0; x < bw; x += 1) {
           const sx = Math.max(0, Math.min(bw - 1, x + bandShift));
           const dIdx = (y * bw + x) * 4;
-          const sIdx = (y * bw + sx) * 4;
+          const sIdx = (holdY * bw + sx) * 4;
           data[dIdx] = src[sIdx];
           data[dIdx + 1] = src[sIdx + 1];
+          if (effId === 'datamoshSmear' && bandShift !== 0) data[dIdx + 2] = src[(y * bw + Math.max(0, Math.min(bw - 1, x - Math.round(bandShift * 0.5)))) * 4 + 2];
         }
       }
     }

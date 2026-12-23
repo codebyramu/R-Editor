@@ -31,7 +31,9 @@ import {
   STARTER_INTROS,
   ANIMATED_INTRO_TEMPLATES,
   ANIMATED_TEXT_TEMPLATES,
+  VIRAL_HUD_ELEMENTS,
 } from './elements-library.js';
+import { VIRAL_STYLE_RECIPES } from './viral-styles.js';
 import {
   AUDIO_EFFECTS_META,
   AUDIO_EQ_MODES,
@@ -48,6 +50,9 @@ export const TEXT_STYLES_CATALOG = [
   { id: 'button', label: 'Button', group: 'Text styles', content: 'Subscribe', fontSize: 34, color: '#090911', bgEnabled: true, bgColor: '#ffffff', animation: 'zoom', y: 28 },
   { id: 'bubble', label: 'Bubble', group: 'Text styles', content: 'Bubble', fontSize: 58, color: '#b7eb34', outlineWidth: 5, outlineColor: '#14141d', animation: 'fade', y: 0 },
   { id: 'retro', label: 'RETRO', group: 'Text styles', content: 'RETRO', fontSize: 64, color: '#ffca69', outlineWidth: 4, outlineColor: '#7611f0', animation: 'slideUp', y: -20 },
+  { id: 'impactPop', label: 'IMPACT POP', group: 'Text styles', content: 'STRONGEST', fontFamily: 'Impact, sans-serif', fontSize: 72, color: '#ffffff', outlineWidth: 5, outlineColor: '#090911', shadowBlur: 16, animation: 'zoom', y: 24 },
+  { id: 'horrorWarning', label: 'HORROR ALERT', group: 'Text styles', content: 'WATCHING YOU!!', fontFamily: 'Impact, sans-serif', fontSize: 62, color: '#ff2b3d', outlineWidth: 4, outlineColor: '#050508', shadowBlur: 18, animation: 'fade', y: 32 },
+  { id: 'watermarkStamp', label: 'WATERMARK', group: 'Text styles', content: '@RAMU.EDITS', fontFamily: '"Segoe UI", sans-serif', fontSize: 32, color: '#ffffff', shadowBlur: 10, animation: 'fade', y: 38 },
   { id: 'typewriter', label: 'Typewriter', group: 'Title', content: 'Typewriter title', fontSize: 46, color: '#ffffff', animation: 'typewriter', y: 0 },
   { id: 'subtitle', label: 'Subtitle', group: 'Title', content: 'Clean bottom subtitle', fontSize: 32, color: '#f5f5fa', bgEnabled: true, bgColor: 'rgba(9, 9, 17, 0.78)', animation: 'fade', y: 36 },
 ];
@@ -135,6 +140,8 @@ export function getFullCapabilityCatalog() {
     starterIntros: STARTER_INTROS,
     animatedIntroTemplates: ANIMATED_INTRO_TEMPLATES,
     animatedTextTemplates: ANIMATED_TEXT_TEMPLATES,
+    viralHudElements: VIRAL_HUD_ELEMENTS,
+    viralStyleRecipes: VIRAL_STYLE_RECIPES,
     textStyles: TEXT_STYLES_CATALOG,
     fontOptions: FONT_OPTIONS,
     colorAdjustParams: COLOR_ADJUST_PARAMS,
@@ -201,6 +208,12 @@ export function searchCatalog({ category = 'all', query = '', limit = 30 } = {})
   for (const tt of ANIMATED_TEXT_TEMPLATES) {
     pushEntry('textTemplates', tt.id, tt.label, 'text', { style: tt.style, text: tt.text });
   }
+  for (const vh of VIRAL_HUD_ELEMENTS) {
+    pushEntry('viralHud', vh.id, vh.label, 'elements', { desc: vh.desc, defaultY: vh.defaultY });
+  }
+  for (const vs of VIRAL_STYLE_RECIPES) {
+    pushEntry('viralStyles', vs.id, vs.label, 'templates', { badge: vs.badge, desc: vs.description });
+  }
   for (const ts of TEXT_STYLES_CATALOG) {
     pushEntry('textStyles', ts.id, ts.label, 'text', { group: ts.group, fontSize: ts.fontSize, y: ts.y });
   }
@@ -245,7 +258,9 @@ export function searchCatalog({ category = 'all', query = '', limit = 30 } = {})
       const catMatch = item.catalog.toLowerCase() === catFilter
         || item.category.toLowerCase() === catFilter
         || (catFilter === 'animations' && ['animIn', 'animLoop', 'animOut', 'curves', 'keyframes'].includes(item.catalog))
-        || (catFilter === 'elements' && ['emojis', 'callouts', 'starterIntros', 'rawrIntros'].includes(item.catalog))
+        || (catFilter === 'elements' && ['emojis', 'callouts', 'starterIntros', 'rawrIntros', 'viralHud'].includes(item.catalog))
+        || (catFilter === 'viral' && ['viralHud', 'viralStyles'].includes(item.catalog))
+        || (catFilter === 'templates' && ['projectTemplates', 'viralStyles'].includes(item.catalog))
         || (catFilter === 'text' && ['textStyles', 'textTemplates', 'fonts'].includes(item.catalog))
         || (catFilter === 'audio' && ['sfx', 'audioDsp', 'audioEq', 'visualizers', 'contentMusic'].includes(item.catalog))
         || (catFilter === 'content' && ['contentShapes', 'contentMusic', 'contentBackgrounds'].includes(item.catalog));
@@ -567,15 +582,30 @@ You operate directly on the live multi-track timeline using structured tool call
 ### LIVE CATALOG DIRECTORY
 - **Text Styles (9)**: ${textStyleList}
 - **Fonts (5)**: ${fontList}
-- **Effects (${EFFECTS.length - 1} across ${EFFECT_CATEGORIES.length - 1} categories)**: e.g. \`glowOutlineOnly\` (transparent interior, ONLY glowing edges & borders — overlays cleanly over an underlying clip!), \`hollowBorderGlow\` (transparent interior, ONLY glowing outer border frame), \`neonGlow\`, \`edgeGlow\`, \`outline\`, \`blur\`, \`gaussianBlur\`, \`vignette\`, \`glow\`, \`bloom\`, \`filmGrain\`, \`chromatic\`, \`rgbSplit\`, \`vhs\`, \`sharpen\`, \`greenScreen\`, \`letterbox\`, \`cameraShake\`, \`wiggle\`. Call \`search_catalog\` for exact IDs!
-- **Filters (${FILTERS.length - 1} across ${FILTER_CATEGORIES.length - 1} categories)**: e.g. \`cinematic\`, \`orangeTeal\`, \`filmic\`, \`film35mm\`, \`noir\`, \`moody\`, \`goldenHour\`, \`vibrantVlogger\`, \`retro\`, \`bw1\`, \`cyberpunk\`. Call \`search_catalog\` for exact IDs!
-- **Transitions (${TRANSITIONS.length - 1} across ${TRANSITION_CATEGORIES.length - 1} categories)**: e.g. \`crossfade\`, \`crossBlur\`, \`fadeBlack\`, \`fadeWhite\`, \`hardWipeLeft\`, \`softWipeRight\`, \`zoomInTr\`, \`whipPanTr\`, \`rgbSplitTr\`, \`flashTr\`, \`lightLeakTr\`. Call \`search_catalog\` for exact IDs!
+- **Effects (${EFFECTS.length - 1} across ${EFFECT_CATEGORIES.length - 1} categories)**: e.g. \`glowOutlineOnly\` (transparent interior, ONLY glowing edges & borders), \`hollowBorderGlow\` (transparent interior glowing outer frame), \`whiteRimOutline\` (keeps subject opaque + glowing outer rim stroke for flash/roto cutout edits!), \`whiteBorderFrame\` / \`polaroidCard\` (gallery card frames for Carousel-in-Video / Era edits), \`topazCrisp\` (AE/Topaz clarity polish), \`auraContrast\` (Sigma hard contrast grade), \`corruptedSilhouette\` (analog horror crushed dark figure), \`velocityShake\` (AE beat-kick velocity shake), \`bassPulse\` (Montagem sub-bass punch), \`bgFlicker\` (beat strobe flicker), \`numberRainBg\` (rapid number/rating BG flicker), \`bloodDrip\` / \`softVignetteRed\`, \`vhsTrackingError\`, \`datamoshSmear\`, \`cinemaLetterbox\`. Call \`search_catalog\` for exact IDs!
+- **Filters (${FILTERS.length - 1} across ${FILTER_CATEGORIES.length - 1} categories)**: e.g. \`cinematic\`, \`auraSigma\`, \`topazLux\`, \`analogHorror\`, \`phonkCrimson\`, \`orangeTeal\`, \`filmic\`, \`film35mm\`, \`noir\`, \`moody\`, \`goldenHour\`, \`vibrantVlogger\`, \`retro\`, \`bw1\`, \`highContrastBw\`, \`cyberpunk\`. Call \`search_catalog\` for exact IDs!
+- **Transitions (${TRANSITIONS.length - 1} across ${TRANSITION_CATEGORIES.length - 1} categories)**: e.g. \`crossfade\`, \`crossBlur\`, \`fadeBlack\`, \`fadeWhite\`, \`hardWipeLeft\`, \`softWipeRight\`, \`zoomInTr\`, \`whipPanTr\`, \`rgbSplitTr\`, \`flashTr\`, \`datamoshTr\`, \`lightLeakTr\`. Call \`search_catalog\` for exact IDs!
 - **Animations & Keyframes**:
   - In: ${animInList}
   - Loop: ${animLoopList}
   - Out: ${animOutList}
-  - **${KEYFRAME_PRESETS.length} Predefined Keyframe Presets**: e.g. \`kf_slideInLeft\`, \`kf_slideInRight\`, \`kf_whipInLeft\`, \`kf_slideWiggleLeft\`, \`kf_slideWiggleRight\`, \`kf_kenBurnsIn\`, \`kf_crashZoomIn\`, \`kf_punchZoom\`, \`kf_popIn\`, \`kf_wiggleLoop\`, \`kf_impactShake\`, \`kf_bounceDrop\`, \`kf_spinIn360\`, \`kf_heistEntry\`, \`kf_montageSlam\`, \`kf_cinematicRise\`. Call \`search_catalog\` with \`category: "keyframes"\` and apply with \`set_speed_and_animation({ keyframePreset })\`!
-  - 13 Interpolation modes & 6 curve presets (\`Smooth\`, \`Even\`, \`Fast Start\`, \`Slow Start\`, \`Punch\`, \`Bounce\`).
+  - **${KEYFRAME_PRESETS.length} Predefined Keyframe Presets**: e.g. \`kf_slideInLeft\`, \`kf_slideInRight\`, \`kf_whipInLeft\`, \`kf_slideWiggleLeft\`, \`kf_slideWiggleRight\`, \`kf_carouselSlideLeft\`, \`kf_carouselSlideRight\`, \`kf_velocityHitZoom\`, \`kf_bassPumpLoop\`, \`kf_parallaxPush\`, \`kf_watermarkSlam\`, \`kf_horrorCreepIn\`, \`kf_flashPulseLoop\`, \`kf_kenBurnsIn\`, \`kf_crashZoomIn\`, \`kf_wiggleLoop\`, \`kf_impactShake\`, \`kf_heistEntry\`, \`kf_montageSlam\`. Supports \`keyframeIntensity\` (0.25..2.5), \`keyframeDurationScale\` (0.25..3.0), and \`stackKeyframes: true\`. Call \`search_catalog\` with \`category: "keyframes"\`!
+- **Viral HUD Overlay Elements (\`kind: "viral_hud"\`)**:
+  - \`eraScrubber\`: Top horizontal year scrubber bar (custom \`eras\` e.g. \`["2022","2023","2024","2025"]\`).
+  - \`fakeShortsUi\`: Fake Shorts/TikTok bait-and-switch HUD (likes, share, pause/rewind flash, red bar).
+  - \`incidentBanner\`: Contrasting \`VS\` top comparison header (\`NASA NOW 2026\` vs \`CREW INCIDENT 2011\`).
+  - \`glowingEyes\`: Analog horror glowing silhouette eyes (\`customColor\`).
+  - \`tributeRollCall\`: Editor tribute roll-call card strip (\`AE • ALIGHT • BLURR • RAMU\`).
+  - \`watermarkSlam\`: Creator watermark badge (\`@RAMU.EDITS\`).
+- **CapCut / After Effects Viral Edit Styles (1-Call or Custom Multi-Tool)**:
+  Use \`apply_viral_edit_style\` (or combine primitives manually) to build any of these 6 viral formats directly on a clip or time range:
+  1. \`era_scrubber\` (Timeline/Era Scrubber + Carousel white-border panels + Sigma grade + whip pan).
+  2. \`flash_cutout\` (Rapid beat-sync BG flicker + number rain + \`whiteRimOutline\` cutout glow + impact typography).
+  3. \`velocity_tribute\` (Roll-call opener + \`velocityShake\` + Topaz clarity + beat cuts + watermark slam).
+  4. \`incident_datamosh\` (\`incidentBanner\` VS header + \`datamoshSmear\` + \`vhsTrackingError\` + scanlines + \`bassPulse\`).
+  5. \`analog_horror\` (\`corruptedSilhouette\` + \`glowingEyes\` + \`bloodDrip\` + \`softVignetteRed\` + red horror title).
+  6. \`bait_switch_flex\` (\`fakeShortsUi\` hook intro -> whip-pan cut into \`topazCrisp\` luxury flex montage).
+  Plus \`organize_and_sync_timeline({ action: "beat_cut_flash", bpm, framesPerCut, beatMode })\` splits a clip into beat-synced slices automatically!
 - **Audio DSP, EQ & SFX**:
   - DSP params: \`volume\` (0..200%), \`gain\` (-24..24 dB), \`pan\` (-100..100), \`bass\` (-18..18 dB), \`treble\` (-18..18 dB), \`highPass\` (20..2000 Hz), \`lowPass\` (500..20000 Hz), \`compressor\` (0..100%), \`aiNoiseReduction\` (0..100%), \`reverb\` (0..100%).
   - EQ modes: \`none\`, \`3band\`, \`15band\`, \`parametric\`.
