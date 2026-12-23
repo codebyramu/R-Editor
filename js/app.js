@@ -56,6 +56,7 @@ import {
 } from './panels.js';
 import { TRACK_BLEND_MODES } from './timeline.js';
 import { getEffectStack, toggleEffectStack } from './effect-stacks.js';
+import { initAgentMode } from './agent-ui.js';
 
 const TEXT_STYLES = [
   { id: 'plain', label: 'Text', group: 'Plain text', content: 'Your text here', fontSize: 50, color: '#ffffff', animation: 'fade', y: 0 },
@@ -3299,6 +3300,110 @@ function bindEvents() {
   });
 }
 
+function createAgentBridge() {
+  return {
+    state,
+    getState: () => state,
+    getProject: () => state.project,
+    setProject: (nextProject) => {
+      if (nextProject) state.project = nextProject;
+    },
+    get timeline() { return timeline; },
+    get stageRenderer() { return stageRenderer; },
+    history,
+    motionRecorder,
+    dom,
+    ASPECT_RATIOS,
+    EFFECTS,
+    EFFECT_CATEGORIES,
+    EFFECT_MAP,
+    FILTERS,
+    TRANSITION_PRESETS,
+    TRACK_BLEND_MODES,
+    TEXT_STYLES,
+    STARTER_TEMPLATES,
+    ANIMATED_INTRO_TEMPLATES,
+    ANIMATED_TEXT_TEMPLATES,
+    STARTER_INTROS,
+    importLocalFile,
+    generateSampleVisualClip,
+    generateShapeStickerAsset,
+    generateSynthAudioAsset,
+    getSoundEffectWavUrl,
+    uid,
+    copyClip,
+    makeCompound,
+    restoreChildren,
+    setKey,
+    parseCubeLut,
+    getSelectedClip,
+    selectedClips,
+    workspaceRoot,
+    choose,
+    clipPath,
+    ownerOf,
+    startOf,
+    keyTime,
+    getContentDuration,
+    seekTo,
+    setPlaying,
+    openLeftTab: (tabId) => {
+      document.querySelector(`.left-rail-btn[data-tab="${tabId}"]`)?.click();
+    },
+    openRightTab: (tabId) => {
+      state.activeRightTab = tabId || 'colors';
+      renderRightRailAndDrawer();
+      syncViewportAspectRatio();
+    },
+    findNextEndOnTrack,
+    createClipFromAsset,
+    insertClip,
+    addAssetToTimeline,
+    addTextClip,
+    addElementClip,
+    addTimelineTrack,
+    applyClipSpeed,
+    splitSelectedClip,
+    splitAllTracksAtPlayhead,
+    duplicateSelectedClip,
+    deleteSelectedClip,
+    nudgeSelectedClip,
+    mergeSelectedWithNextClip,
+    freezeFrameSelectedClip,
+    deleteTimelineGap,
+    addTimelineMarker,
+    jumpToMarker,
+    detachAudioFromSelectedClip,
+    centerSelectedClip,
+    joinSelection,
+    unjoin,
+    openWorkspace,
+    applyStarterTemplate,
+    commitHistory,
+    applySnapshot,
+    updateHistoryButtons,
+    finishEdit,
+    renderAll,
+    renderLeftDrawer,
+    renderRightRailAndDrawer,
+    renderMotionPanel,
+    renderStageAndTime,
+    syncHeaderFromProject,
+    syncViewportAspectRatio,
+    scheduleSave,
+    saveProject: () => saveProject(state.project),
+    showToast,
+    openModal,
+    closeModal,
+    openExportModal,
+    openProjectsModal,
+    formatTimecode,
+    getEffectStack,
+    toggleEffectStack,
+    audioEngine,
+  };
+}
+
 async function initApp() {
   Object.assign(dom, {
     titleInput: $('project-title-input'),
@@ -3397,6 +3502,7 @@ async function initApp() {
   syncHeaderFromProject();
   syncViewportAspectRatio();
   renderAll();
+  initAgentMode(createAgentBridge());
 
   const loader = $('app-loader');
   const animation = loader.querySelector('video');
