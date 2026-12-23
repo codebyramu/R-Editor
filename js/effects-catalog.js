@@ -25,7 +25,7 @@ import { getEffectStack, getFilterStack } from './effect-stacks.js';
 export { EFFECTS, EFFECT_CATEGORIES, EFFECT_MAP, FILTERS, FILTER_CATEGORIES, FILTER_MAP, FILTER_SETS };
 
 const PIXEL_EFFECT_IDS = new Set([
-  'sharpen', 'unsharpMask', 'deconvolution', 'smooth', 'edgeDetection', 'outline', 'edgeGlow', 'neonGlow',
+  'sharpen', 'unsharpMask', 'deconvolution', 'smooth', 'edgeDetection', 'outline', 'edgeGlow', 'neonGlow', 'glowOutlineOnly',
   'emboss', 'bevel', 'invert', 'negative', 'bloom', 'rgbSplit', 'chromatic', 'chromaticShift',
   'pixelation', 'mosaic', 'retroGraphics', 'pixelSorting', 'digitalNoise', 'tvStatic', 'datamosh',
   'posterize', 'solarize', 'threshold', 'comic', 'cartoon', 'pencilSketch', 'oilPainting',
@@ -281,8 +281,10 @@ export function drawStyledVisual({
     return;
   }
 
-  // Standard draw
-  ctx.drawImage(drawable, -drawW / 2, -drawH / 2, drawW, drawH);
+  // Standard draw (skip opaque fill when hollowBorderGlow is used without glowOutlineOnly)
+  if (!(effectIds.includes('hollowBorderGlow') && !effectIds.includes('glowOutlineOnly'))) {
+    ctx.drawImage(drawable, -drawW / 2, -drawH / 2, drawW, drawH);
+  }
 
   // Post overlays (lighting, particles, vignette, depth of field, scanlines)
   for (const effectId of effectIds)

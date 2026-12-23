@@ -62,7 +62,7 @@ function clamp255(v) {
   return v < 0 ? 0 : v > 255 ? 255 : v;
 }
 
-function applyConvolution3x3(data, w, h, kernel, bias = 0, mix = 1, mode = 'replace') {
+function applyConvolution3x3(data, w, h, kernel, bias = 0, mix = 1, mode = 'replace', tintRgb = null) {
   const src = new Uint8ClampedArray(data);
   for (let y = 1; y < h - 1; y += 1) {
     for (let x = 1; x < w - 1; x += 1) {
@@ -83,6 +83,19 @@ function applyConvolution3x3(data, w, h, kernel, bias = 0, mix = 1, mode = 'repl
         data[dIdx] = clamp255(src[dIdx] * 0.35 + mag * 0.55);
         data[dIdx + 1] = clamp255(src[dIdx + 1] * 0.35 + mag * 0.25);
         data[dIdx + 2] = clamp255(src[dIdx + 2] * 0.35 + mag * 1.1);
+      } else if (mode === 'edgeAlphaOnly') {
+        const edgeStrength = (Math.abs(r) + Math.abs(g) + Math.abs(b)) * 0.5;
+        const rgb = tintRgb || [151, 76, 255];
+        if (edgeStrength < 32) {
+          data[dIdx + 3] = 0;
+        } else {
+          const norm = Math.min(1, (edgeStrength - 32) / 140);
+          const hot = Math.max(0, norm - 0.55) * 180;
+          data[dIdx] = clamp255(rgb[0] * norm + hot);
+          data[dIdx + 1] = clamp255(rgb[1] * norm + hot);
+          data[dIdx + 2] = clamp255(rgb[2] * norm + hot);
+          data[dIdx + 3] = clamp255(Math.round(norm * 255));
+        }
       } else {
         data[dIdx] = clamp255(src[dIdx] * (1 - mix) + r * mix);
         data[dIdx + 1] = clamp255(src[dIdx + 1] * (1 - mix) + g * mix);
@@ -255,6 +268,23 @@ export function processPixelEffect(sourceEl, w, h, clip, localTime) {
     else if (effId === 'smooth') applyConvolution3x3(data, bw, bh, [1/9, 1/9, 1/9, 1/9, 1/9, 1/9, 1/9, 1/9, 1/9], 0, Math.min(1, 0.8 * intensity));
     else if (effId === 'edgeDetection') applyConvolution3x3(data, bw, bh, [-1, -1, -1, -1, 8, -1, -1, -1, -1], 0, 1);
     else if (effId === 'outline' || effId === 'edgeGlow' || effId === 'neonGlow') applyConvolution3x3(data, bw, bh, [-1, -1, -1, -1, 8, -1, -1, -1, -1], 0, 1, 'edgeNeon');
+    else if (effId === 'glowOutlineOnly') {
+      const rgb = hexToRgb(clip.customColor || '#974cff');
+      applyConvolution3x3(data, bw, bh, [-1, -1, -1, -1, 8, -1, -1, -1, -1], 0, 1, 'edgeAlphaOnly', rgb);
+      // Draw bright perimeter outline and keep interior flat pixels transparent
+      const borderW = Math.max(2, Math.round(Math.min(bw, bh) * 0.015 * Math.max(0.6, intensity)));
+      for (let y = 0; y < bh; y += 1) {
+        for (let x = 0; x < bw; x += 1) {
+          if (x < borderW || x >= bw - borderW || y < borderW || y >= bh - borderW) {
+            const idx = (y * bw + x) * 4;
+            data[idx] = clamp255(rgb[0] + 60);
+            data[idx + 1] = clamp255(rgb[1] + 60);
+            data[idx + 2] = clamp255(rgb[2] + 60);
+            data[idx + 3] = 255;
+          }
+        }
+      }
+    }
     else if (effId === 'emboss') applyConvolution3x3(data, bw, bh, [-2, -1, 0, -1, 1, 1, 0, 1, 2], 128, Math.min(1, intensity));
     else if (effId === 'bevel') applyConvolution3x3(data, bw, bh, [-1, -1, 0, -1, 1, 1, 0, 1, 1], 40, Math.min(1, 0.75 * intensity));
     else if (effId === 'invert' || effId === 'negative') {

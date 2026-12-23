@@ -88,6 +88,20 @@ export function drawPostEffectOverlay(ctx, drawable, clip, localTime, drawW, dra
     ctx.filter = `blur(${effId === 'diffusion' ? 14 : 10}px)`;
     ctx.drawImage(drawable, -drawW / 2, -drawH / 2, drawW, drawH);
     ctx.restore();
+  } else if (effId === 'hollowBorderGlow' || effId === 'glowOutlineOnly') {
+    ctx.save();
+    const bw = Math.max(3, Math.round(4 * Math.max(0.6, intensity)));
+    ctx.shadowColor = col;
+    ctx.shadowBlur = Math.round(18 * Math.max(0.7, intensity));
+    ctx.strokeStyle = col;
+    ctx.lineWidth = bw;
+    ctx.strokeRect(-drawW / 2 + bw / 2, -drawH / 2 + bw / 2, drawW - bw, drawH - bw);
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = '#ffffff';
+    ctx.globalAlpha = 0.72;
+    ctx.lineWidth = Math.max(1.2, bw * 0.4);
+    ctx.strokeRect(-drawW / 2 + bw / 2, -drawH / 2 + bw / 2, drawW - bw, drawH - bw);
+    ctx.restore();
   }
 
   // B. Motion radial / zoom / directional blur passes

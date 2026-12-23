@@ -201,9 +201,11 @@ export const EFFECTS = [
   fx('meshWarp', 'Mesh warp', 'distortion', { param: 'intensity' }),
   fx('magnifyingGlass', 'Magnifying glass', 'distortion', { param: 'intensity' }),
 
-  // F. Lighting (18)
+  // F. Lighting (20)
   fx('neonGlow', 'Neon glow', 'lighting', { param: 'customColor' }),
   fx('edgeGlow', 'Edge glow', 'lighting', { param: 'customColor' }),
+  fx('glowOutlineOnly', 'Glow Outline Only (Transparent Fill)', 'lighting', { param: 'customColor' }),
+  fx('hollowBorderGlow', 'Hollow Border Glow', 'lighting', { param: 'customColor' }),
   fx('outerGlow', 'Outer glow', 'lighting', { param: 'intensity' }),
   fx('innerGlow', 'Inner glow', 'lighting', { param: 'customColor' }),
   fx('lensFlare', 'Lens flare', 'lighting', { param: 'intensity' }),

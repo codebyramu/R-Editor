@@ -13,6 +13,9 @@ export const INTRO_PRESETS = [
   { id: 'slideRight', label: 'Slide Right' },
   { id: 'slideBottom', label: 'Slide Bottom' },
   { id: 'slideTop', label: 'Slide Top' },
+  { id: 'wiggleSlideLeft', label: 'Wiggle Slide Left' },
+  { id: 'wiggleSlideRight', label: 'Wiggle Slide Right' },
+  { id: 'wigglePop', label: 'Wiggle Pop In' },
   { id: 'spinIn', label: 'Spin In' },
   { id: 'blurReveal', label: 'Blur Reveal' },
 ];
@@ -24,6 +27,7 @@ export const LOOP_PRESETS = [
   { id: 'pulse', label: 'Pulse' },
   { id: 'float', label: 'Float' },
   { id: 'gentleSway', label: 'Gentle Sway' },
+  { id: 'wiggle', label: 'Wiggle' },
 ];
 
 export const OUTRO_PRESETS = [
@@ -177,7 +181,20 @@ export function evaluateClipAnimations(clip, localTime) {
     else if (inType === 'slideRight') dx += 1 - e;
     else if (inType === 'slideBottom') dy += 1 - e;
     else if (inType === 'slideTop') dy -= 1 - e;
-    else if (inType === 'spinIn') {
+    else if (inType === 'wiggleSlideLeft' || inType === 'wiggleSlideRight') {
+      const sign = inType === 'wiggleSlideLeft' ? -1 : 1;
+      const damp = 1 - e;
+      dx += sign * (1 - e) + Math.sin(p * 26) * 0.03 * damp;
+      dy += Math.cos(p * 22) * 0.025 * damp;
+      rot += Math.sin(p * 20) * 5.5 * damp;
+    } else if (inType === 'wigglePop') {
+      const damp = 1 - e;
+      alpha *= Math.min(1, p * 2.5);
+      scale *= 0.4 + 0.6 * e + Math.sin(p * 18) * 0.05 * damp;
+      dx += Math.sin(p * 28) * 0.025 * damp;
+      dy += Math.cos(p * 24) * 0.025 * damp;
+      rot += Math.sin(p * 22) * 6 * damp;
+    } else if (inType === 'spinIn') {
       alpha *= e;
       rot += -90 * (1 - e);
       scale *= 0.5 + 0.5 * e;
@@ -194,6 +211,11 @@ export function evaluateClipAnimations(clip, localTime) {
   else if (loopType === 'pulse') scale *= 1 + 0.055 * Math.sin(localTime * 3.8);
   else if (loopType === 'float') dy += Math.sin(localTime * 2.4) * 0.032;
   else if (loopType === 'gentleSway') rot += Math.sin(localTime * 2.1) * 4;
+  else if (loopType === 'wiggle') {
+    dx += Math.sin(localTime * 17) * 0.011 + Math.cos(localTime * 29) * 0.005;
+    dy += Math.cos(localTime * 19) * 0.011 + Math.sin(localTime * 31) * 0.005;
+    rot += Math.sin(localTime * 13) * 1.8;
+  }
 
   // Outro (Out)
   if (outType !== 'none' && localTime > dur - outDur) {

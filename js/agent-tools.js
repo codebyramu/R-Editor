@@ -310,6 +310,7 @@ export const AGENT_TOOL_DECLARATIONS = [
         gain: { type: 'number', description: 'Gain % (default 100).' },
         offset: { type: 'number', description: 'Offset -50..50 (default 0).' },
         hue: { type: 'number', description: 'Hue shift degrees -180..180 (default 0).' },
+        customColor: { type: 'string', description: 'Optional accent hex color for lighting/outline effects such as glowOutlineOnly, hollowBorderGlow, or neonGlow (e.g. "#974cff", "#00e5ff").' },
         matchReferenceClipId: { type: 'string', description: 'Copy filter, effects, and color grading from this reference clip ID.' },
       },
       required: [],
@@ -1368,6 +1369,9 @@ export function createAgentExecutor(bridge) {
         ensureTrackExists(args.track);
         copy.track = args.track;
       }
+      if (args.duration !== undefined && Number.isFinite(Number(args.duration))) {
+        copy.duration = Math.max(0.2, +Number(args.duration).toFixed(3));
+      }
       owner.push(copy);
       bridge.choose?.(copy);
       state.selectedClipId = copy.id;
@@ -1744,6 +1748,10 @@ export function createAgentExecutor(bridge) {
         : (clip.transitionIn?.type || 'none');
       const dur = clamp(Number(args.transitionInDur ?? clip.transitionIn?.duration ?? 0.6), 0.2, 6.0);
       clip.transitionIn = { type: validTr, duration: dur };
+    }
+
+    if (args.customColor !== undefined) {
+      clip.customColor = String(args.customColor);
     }
 
     const numericFields = [
