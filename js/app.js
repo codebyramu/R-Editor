@@ -92,6 +92,7 @@ const INVALID_TITLE_RE = /[\\/:*?"<>|]/g;
 const state = {
   project: createEmptyProject(),
   selectedClipId: null,
+  selectedMediaIds: new Set(),
   clipboardClip: null,
   activeLeftTab: 'media',
   activeRightTab: null,
@@ -1360,15 +1361,71 @@ function renderLeftDrawer() {
       showToast('Generated local visual media card', 'success');
     });
 
+    const lib = state.project.mediaLibrary;
+    const validIds = new Set(lib.map((a) => a.id));
+    for (const sid of Array.from(state.selectedMediaIds)) {
+      if (!validIds.has(sid)) state.selectedMediaIds.delete(sid);
+    }
+
+    const deleteMediaAssets = (idsToRemove) => {
+      const idSet = new Set(idsToRemove);
+      if (!idSet.size) return;
+      const stripUsedClips = (clips) => {
+        for (let i = clips.length - 1; i >= 0; i -= 1) {
+          const c = clips[i];
+          if (c.assetId && idSet.has(c.assetId)) {
+            clips.splice(i, 1);
+          } else if (Array.isArray(c.children)) {
+            stripUsedClips(c.children);
+          }
+        }
+      };
+      const hadUsedClips = state.project.clips.some((c) => c.assetId && idSet.has(c.assetId));
+      if (hadUsedClips) commitHistory();
+      stripUsedClips(state.project.clips);
+      if (state.selectedClipId && !clipPath(state.selectedClipId).length) {
+        state.selectedClipId = null;
+        state.multi.clear();
+      }
+      state.project.mediaLibrary = state.project.mediaLibrary.filter((a) => {
+        if (!idSet.has(a.id)) return true;
+        try { a.element?.pause?.(); a.element?.removeAttribute?.('src'); a.element?.remove?.(); } catch {}
+        if (a.objectUrl) try { URL.revokeObjectURL(a.objectUrl); } catch {}
+        deleteMediaBlob(a.id).catch(() => {});
+        state.selectedMediaIds.delete(a.id);
+        return false;
+      });
+      renderAll();
+      scheduleSave();
+      showToast(`Deleted ${idSet.size} media item${idSet.size > 1 ? 's' : ''}`, 'info');
+    };
+
+    const selectedCount = state.selectedMediaIds.size;
+    const allSelected = lib.length > 0 && selectedCount === lib.length;
     const subBar = document.createElement('div');
     subBar.className = 'media-sub-bar';
     subBar.innerHTML = `
-      <div class="media-sub-left"><input type="checkbox" aria-label="Select all media"></div>
+      <div class="media-sub-left">
+        <input type="checkbox" id="chk-select-all-media" aria-label="Select all media" ${allSelected ? 'checked' : ''} ${lib.length === 0 ? 'disabled' : ''}>
+        ${selectedCount > 0 ? `<button type="button" class="mini-pill-btn media-delete-selected-btn" id="btn-delete-selected-media" title="Delete selected media files">🗑 Delete (${selectedCount})</button>` : ''}
+      </div>
       <div class="media-sub-right">
         <button type="button" class="icon-btn" id="btn-media-filter-cycle" title="Filter media type">☰</button>
         <button type="button" class="icon-btn" id="btn-media-add-demo" title="Quick add local demo clip">+</button>
       </div>
     `;
+    const selectAllChk = subBar.querySelector('#chk-select-all-media');
+    if (selectAllChk) {
+      selectAllChk.indeterminate = selectedCount > 0 && selectedCount < lib.length;
+      selectAllChk.addEventListener('change', () => {
+        if (selectAllChk.checked) lib.forEach((a) => state.selectedMediaIds.add(a.id));
+        else state.selectedMediaIds.clear();
+        renderLeftDrawer();
+      });
+    }
+    subBar.querySelector('#btn-delete-selected-media')?.addEventListener('click', () => {
+      deleteMediaAssets(Array.from(state.selectedMediaIds));
+    });
     subBar.querySelector('#btn-media-add-demo').addEventListener('click', async () => {
       const asset = await generateSampleVisualClip('sunset');
       state.project.mediaLibrary.push(asset);
@@ -1378,8 +1435,9 @@ function renderLeftDrawer() {
     const grid = document.createElement('div');
     grid.className = 'media-grid';
     for (const asset of state.project.mediaLibrary) {
+      const isSelected = state.selectedMediaIds.has(asset.id);
       const card = document.createElement('div');
-      card.className = 'media-card';
+      card.className = `media-card${isSelected ? ' selected' : ''}`;
       card.draggable = true;
       card.addEventListener('dragstart', (ev) => ev.dataTransfer.setData('text/ramu-asset-id', asset.id));
 
@@ -1387,12 +1445,27 @@ function renderLeftDrawer() {
       card.innerHTML = `
         <div class="media-thumb">
           <img src="${asset.thumbnailUrl}" alt="${asset.name}">
+          <input type="checkbox" class="media-card-check" aria-label="Select ${asset.name}" ${isSelected ? 'checked' : ''}>
           <span class="media-dur-pill">${durText}</span>
           <span class="media-check-dot">${asset.missingBlob ? '!' : '✓'}</span>
-          <button type="button" class="media-add-hover" title="${asset.missingBlob ? 'Relink local file' : 'Add to timeline'}">${asset.missingBlob ? '↻' : '+'}</button>
+          <div class="media-hover-actions">
+            <button type="button" class="media-del-hover" title="Delete media from project">✕</button>
+            <button type="button" class="media-add-hover" title="${asset.missingBlob ? 'Relink local file' : 'Add to timeline'}">${asset.missingBlob ? '↻' : '+'}</button>
+          </div>
         </div>
         <div class="media-filename" title="${asset.name}">${asset.name}</div>
       `;
+      const cardCheck = card.querySelector('.media-card-check');
+      cardCheck.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        if (cardCheck.checked) state.selectedMediaIds.add(asset.id);
+        else state.selectedMediaIds.delete(asset.id);
+        renderLeftDrawer();
+      });
+      card.querySelector('.media-del-hover').addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        deleteMediaAssets([asset.id]);
+      });
       if (asset.missingBlob) {
         card.title = 'Original file not cached — click to relink local file';
         card.addEventListener('click', () => {

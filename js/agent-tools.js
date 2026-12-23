@@ -278,14 +278,14 @@ export const AGENT_TOOL_DECLARATIONS = [
   },
   {
     name: 'apply_visual_look',
-    description: 'Apply named looks (cinematic, warm_golden, moody_noir, vibrant_social, clean_natural, reset), filters, stacked effects, transitions, 14-parameter color grading, or match color from another clip.',
+    description: 'Apply named looks (cinematic, heist, warm_golden, moody_noir, vibrant_social, clean_natural, reset), filters, stacked effects, transitions, 14-parameter color grading, or match color from another clip.',
     parameters: {
       type: 'object',
       properties: {
         clipId: { type: 'string', description: 'Target clip ID (defaults to selected visual clip).' },
         presetName: {
           type: 'string',
-          enum: ['cinematic', 'warm_golden', 'moody_noir', 'vibrant_social', 'clean_natural', 'reset'],
+          enum: ['cinematic', 'heist', 'warm_golden', 'moody_noir', 'vibrant_social', 'clean_natural', 'reset'],
           description: 'High-level curated look preset.',
         },
         filterPreset: { type: 'string', description: 'Filter ID from catalog (e.g. cinematic, orangeTeal, goldenHour, noir).' },
@@ -462,6 +462,20 @@ const LOOK_PRESETS = {
     whites: 6,
     blacks: -10,
     vibrance: 10,
+  },
+  heist: {
+    filterPreset: 'cinematic',
+    effectStack: ['vignette'],
+    exposure: 96,
+    contrast: 130,
+    saturation: 80,
+    temperature: -14,
+    tint: 2,
+    highlights: -16,
+    shadows: -14,
+    whites: 10,
+    blacks: -16,
+    vibrance: 14,
   },
   warm_golden: {
     filterPreset: 'goldenHour',

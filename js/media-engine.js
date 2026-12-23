@@ -52,6 +52,42 @@ function ensureHydrateHost() {
   return host;
 }
 
+function readMdhdDurationFromSlice(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let best = 0;
+  for (let i = 4; i + 28 < bytes.length; i += 1) {
+    if (bytes[i] === 0x6d && bytes[i + 1] === 0x64 && bytes[i + 2] === 0x68 && bytes[i + 3] === 0x64) {
+      const boxSize = view.getUint32(i - 4, false);
+      if (boxSize < 32 || boxSize > 128) continue;
+      const version = bytes[i + 4];
+      const tsOff = version === 1 ? i + 24 : i + 16;
+      const durOff = version === 1 ? i + 28 : i + 20;
+      if (durOff + 4 > bytes.length) continue;
+      const timescale = view.getUint32(tsOff, false);
+      const dur = version === 1
+        ? view.getUint32(durOff, false) * 4294967296 + view.getUint32(durOff + 4, false)
+        : view.getUint32(durOff, false);
+      if (timescale > 0 && dur > 0 && dur !== 0xffffffff) {
+        best = Math.max(best, dur / timescale);
+      }
+    }
+  }
+  return best || null;
+}
+
+async function probeMp4TrackDuration(blob) {
+  if (!blob || blob.size < 64) return null;
+  const win = 655_360;
+  const head = new Uint8Array(await blob.slice(0, Math.min(blob.size, win)).arrayBuffer());
+  const dHead = readMdhdDurationFromSlice(head);
+  if (dHead) return dHead;
+  if (blob.size > win) {
+    const tail = new Uint8Array(await blob.slice(Math.max(0, blob.size - win)).arrayBuffer());
+    return readMdhdDurationFromSlice(tail);
+  }
+  return null;
+}
+
 async function extractAudioWaveform(blob, barCount = 44) {
   const fallback = Array.from({ length: barCount }, (_, i) => Math.round(25 + 60 * Math.abs(Math.sin(i * 0.48) * Math.cos(i * 0.19))));
   if (!blob || blob.size > 25 * 1024 * 1024) return fallback;
@@ -159,11 +195,20 @@ export function hydrateMediaAsset(assetMeta, blob, onLateUpdate = null) {
     let metaWidth = 0;
     let metaHeight = 0;
     let metaDuration = 0;
+    let probedMp4Dur = null;
     let firstFrameThumb = null;
+
+    const sanitizeDuration = (raw) => {
+      if (!Number.isFinite(raw) || raw <= 0) return assetMeta.duration || 5;
+      if (probedMp4Dur && probedMp4Dur > 0.5 && raw > probedMp4Dur * 1.4) {
+        return probedMp4Dur;
+      }
+      return raw;
+    };
 
     const applyUpdate = (thumb) => {
       const rawDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : metaDuration;
-      const dur = rawDur > 0 ? rawDur : (assetMeta.duration || 5);
+      const dur = sanitizeDuration(rawDur);
       const t = thumb || firstFrameThumb || createThumbSvg(assetMeta.name, '#546bff', '#273ac1');
       if (!settled) {
         settled = true;
@@ -202,6 +247,17 @@ export function hydrateMediaAsset(assetMeta, blob, onLateUpdate = null) {
       if (Number.isFinite(video.duration) && video.duration > 0) metaDuration = video.duration;
       if (video.videoWidth > 0) metaWidth = video.videoWidth;
       if (video.videoHeight > 0) metaHeight = video.videoHeight;
+      if ((metaDuration > 1800 || video.duration > 1800) && !probedMp4Dur) {
+        probeMp4TrackDuration(blob).then((realDur) => {
+          if (realDur && realDur > 0.5) {
+            probedMp4Dur = realDur;
+            if (resolvedAsset && (resolvedAsset.duration || 0) > realDur * 1.4) {
+              resolvedAsset.duration = realDur;
+              onLateUpdate?.(resolvedAsset);
+            }
+          }
+        }).catch(() => {});
+      }
       if (settled) applyUpdate(null);
     };
     video.onloadeddata = () => {

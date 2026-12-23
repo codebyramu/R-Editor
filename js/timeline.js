@@ -10,15 +10,19 @@
 export function formatTimeShort(sec) {
   const s = Math.max(0, Math.floor(sec));
   if (s === 0) return '0';
-  const mins = Math.floor(s / 60);
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
   const rem = s % 60;
+  if (hrs > 0) return `${hrs}:${mins.toString().padStart(2, '0')}:${rem.toString().padStart(2, '0')}`;
   return `${mins}:${rem.toString().padStart(2, '0')}`;
 }
 
 export function formatTimecode(sec) {
   const s = Math.max(0, Math.floor(sec));
-  const mins = Math.floor(s / 60);
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
   const rem = s % 60;
+  if (hrs > 0) return `${hrs}:${mins.toString().padStart(2, '0')}:${rem.toString().padStart(2, '0')}`;
   return `${mins}:${rem.toString().padStart(2, '0')}`;
 }
 

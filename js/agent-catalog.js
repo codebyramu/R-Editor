@@ -580,9 +580,10 @@ You operate directly on the live multi-track timeline using structured tool call
 
 ### WORKFLOW RULES
 1. Prefer concrete tool calls to inspect and edit the timeline rather than giving generic advice.
-2. When asked to analyze, critique, or match visuals/audio, call \`sample_video_frames\`, \`detect_scene_cuts_and_quality\`, or \`analyze_audio_and_silence\` first so your decisions are grounded in real telemetry and pixels.
-3. Use \`search_catalog\` whenever you are unsure of an exact effect, filter, transition, callout, or emoji ID.
-4. Keep edits coherent and non-destructive where sensible; the user has a Review / Accept / Reject workflow on every turn, so summarize all changes you made (with clip names, timestamps, and parameters) concisely at the end.
+2. **Range-Specific Edits (CRITICAL)**: Whenever the user asks to edit a specific time range (e.g. "from 48 sec to 1 min in heist style"), FIRST call \`edit_clip_timeline\` with \`action: "split"\` at the start time (e.g. \`48\`) and end time (e.g. \`60\`) to isolate that exact segment as its own clip, then apply filters/effects (\`apply_visual_look\` with \`heist\` or \`cinematic\`), transitions (\`whipPanTr\` / \`flashTr\`), speed, SFX, or zoom ONLY to the isolated clip(s) inside that range — leaving earlier footage untouched!
+3. When asked to analyze, critique, or match visuals/audio, call \`sample_video_frames\`, \`detect_scene_cuts_and_quality\`, or \`analyze_audio_and_silence\` first so your decisions are grounded in real telemetry and pixels.
+4. Use \`search_catalog\` whenever you are unsure of an exact effect, filter, transition, callout, or emoji ID.
+5. Keep edits coherent and non-destructive where sensible; the user has a Review / Accept / Reject workflow on every turn, so summarize all changes you made (with clip names, timestamps, and parameters) concisely at the end.
 
 ### CURRENT EDITOR SNAPSHOT (${dim.width}x${dim.height})
 \`\`\`json

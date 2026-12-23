@@ -5,14 +5,24 @@
  */
 
 export const GEMINI_MODELS = [
-  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Free / Fast)' },
-  { id: 'gemini-flash-lite-latest', label: 'Gemini Flash-Lite Latest (Free)' },
-  { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash (Free)' },
+  { id: 'gemini-flash-lite-latest', label: 'Gemini Flash-Lite Latest (Free Default)' },
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (Recommended Free)' },
+  { id: 'gemini-flash-latest', label: 'Gemini Flash Latest (Free)' },
+  { id: 'gemini-3.5-flash', label: 'Gemini 3.5 Flash' },
+  { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite' },
   { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro (Deep Reasoning)' },
 ];
 
+const MODEL_FALLBACK_ORDER = [
+  'gemini-flash-lite-latest',
+  'gemini-3.5-flash-lite',
+  'gemini-flash-latest',
+  'gemini-2.5-flash-lite',
+];
+const DEPRECATED_MODELS = new Set(['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash', 'gemini-1.5-pro']);
+
 const STORAGE_KEY = 'ramu_gemini_keys_v1';
-const DEFAULT_MODEL = 'gemini-2.5-flash';
+const DEFAULT_MODEL = 'gemini-flash-lite-latest';
 const API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const REQUEST_TIMEOUT_MS = 60000;
 
@@ -158,6 +168,12 @@ function extractGeminiError(status, bodyText) {
   return `HTTP ${status}${detail ? `: ${detail}` : ''}`;
 }
 
+function isModelUnavailableError(errOrMsg) {
+  const msg = String(errOrMsg?.message || errOrMsg || '');
+  return /\bHTTP\s*404\b/i.test(msg)
+    || /no longer available to new users|models\/[^\s]+ is not found|not supported for generateContent/i.test(msg);
+}
+
 export class GeminiKeyPool {
   constructor() {
     this._state = this._load();
@@ -185,7 +201,12 @@ export class GeminiKeyPool {
     const activeIndex = keys.length
       ? Math.max(0, Math.min(keys.length - 1, Number(saved?.activeIndex) || 0))
       : 0;
-    const model = validModelIds.has(saved?.model) ? saved.model : DEFAULT_MODEL;
+    const model = validModelIds.has(saved?.model) && !DEPRECATED_MODELS.has(saved?.model)
+      ? saved.model
+      : DEFAULT_MODEL;
+    if (saved?.model && DEPRECATED_MODELS.has(saved.model)) {
+      writeStorage({ keys, activeIndex, model });
+    }
     return { keys, activeIndex, model };
   }
 
@@ -241,7 +262,8 @@ export class GeminiKeyPool {
       const data = await resp.json();
       const envKeys = Array.isArray(data?.keys) ? data.keys : [];
       let addedCount = 0;
-      const hadSavedModel = Boolean(readStorage()?.model);
+      const savedModel = readStorage()?.model;
+      const hadCustomSavedModel = Boolean(savedModel && !DEPRECATED_MODELS.has(savedModel));
 
       for (const item of envKeys) {
         const keyStr = typeof item?.key === 'string' ? item.key.trim() : '';
@@ -250,7 +272,7 @@ export class GeminiKeyPool {
         if (added) addedCount += 1;
       }
 
-      if (adoptModel && data?.model && !hadSavedModel) {
+      if (adoptModel && data?.model && (!hadCustomSavedModel || this._state.model !== data.model && DEPRECATED_MODELS.has(this._state.model))) {
         const cleanModel = String(data.model).trim();
         if (cleanModel) {
           this._state.model = cleanModel;
@@ -473,17 +495,20 @@ export class GeminiKeyPool {
       this._save();
     }
 
+    let activeModel = model;
+    const triedModels = new Set([activeModel]);
     const tried = new Set();
     const failures = [];
 
-    for (let attempt = 0; attempt < keys.length && currentIdx >= 0; attempt += 1) {
+    for (let attempt = 0; attempt < keys.length + MODEL_FALLBACK_ORDER.length && currentIdx >= 0; attempt += 1) {
       if (signal?.aborted) throw buildAbortError('Aborted by user');
       const entry = keys[currentIdx];
       tried.add(currentIdx);
 
       try {
-        const responseJson = await this._callEndpoint(entry, model, payload, signal);
+        const responseJson = await this._callEndpoint(entry, activeModel, payload, signal);
         this._state.activeIndex = currentIdx;
+        if (this._state.model !== activeModel) this._state.model = activeModel;
         entry.successCount = (entry.successCount || 0) + 1;
         entry.status = 'active';
         entry.lastError = '';
@@ -492,13 +517,31 @@ export class GeminiKeyPool {
         return {
           responseJson,
           keyUsed: { ...entry, index: currentIdx },
-          model,
+          model: activeModel,
         };
       } catch (err) {
         if (err?.name === 'AbortError' || signal?.aborted) {
           throw err;
         }
         const reason = err?.message || String(err);
+
+        // Model 404/deprecation is not an API key failure — switch model on the SAME key first
+        if (isModelUnavailableError(reason)) {
+          const nextModel = MODEL_FALLBACK_ORDER.find((m) => !triedModels.has(m));
+          if (nextModel) {
+            triedModels.add(nextModel);
+            const prevModel = activeModel;
+            activeModel = nextModel;
+            this._state.model = nextModel;
+            this._save();
+            onEvent?.({
+              type: 'status',
+              message: `Model ${prevModel} unavailable → switched to ${nextModel}`,
+            });
+            continue;
+          }
+        }
+
         entry.failCount = (entry.failCount || 0) + 1;
         entry.status = 'failed';
         entry.lastError = reason;
@@ -531,7 +574,7 @@ export class GeminiKeyPool {
   }
 
   async testKeyConnection(keyId = null) {
-    const model = this.getModel();
+    let model = this.getModel();
     let idx = keyId ? this._state.keys.findIndex((k) => k.id === keyId) : this.getActiveIndex();
     if (idx < 0 || !this._state.keys[idx]) {
       return { ok: false, latencyMs: 0, error: 'No matching API key found.', model };
@@ -542,33 +585,47 @@ export class GeminiKeyPool {
     }
     const entry = this._state.keys[idx];
     const startedAt = performance.now();
-    try {
-      await this._callEndpoint(
-        entry,
-        model,
-        {
-          contents: [{ role: 'user', parts: [{ text: 'Reply OK' }] }],
-          generationConfig: { maxOutputTokens: 16, temperature: 0 },
-        },
-        null,
-      );
-      const latencyMs = Math.round(performance.now() - startedAt);
-      entry.successCount = (entry.successCount || 0) + 1;
-      entry.status = 'active';
-      entry.lastError = '';
-      entry.lastUsedAt = Date.now();
-      this._state.activeIndex = idx;
-      this._save();
-      return { ok: true, latencyMs, error: '', model };
-    } catch (err) {
-      const latencyMs = Math.round(performance.now() - startedAt);
-      const error = err?.message || String(err);
-      entry.failCount = (entry.failCount || 0) + 1;
-      entry.status = 'failed';
-      entry.lastError = error;
-      entry.lastUsedAt = Date.now();
-      this._save();
-      return { ok: false, latencyMs, error, model };
+    const triedModels = new Set([model]);
+    while (true) {
+      try {
+        await this._callEndpoint(
+          entry,
+          model,
+          {
+            contents: [{ role: 'user', parts: [{ text: 'Reply OK' }] }],
+            generationConfig: { maxOutputTokens: 16, temperature: 0 },
+          },
+          null,
+        );
+        const latencyMs = Math.round(performance.now() - startedAt);
+        entry.successCount = (entry.successCount || 0) + 1;
+        entry.status = 'active';
+        entry.lastError = '';
+        entry.lastUsedAt = Date.now();
+        this._state.activeIndex = idx;
+        if (this._state.model !== model) this._state.model = model;
+        this._save();
+        return { ok: true, latencyMs, error: '', model };
+      } catch (err) {
+        const error = err?.message || String(err);
+        if (isModelUnavailableError(error)) {
+          const nextModel = MODEL_FALLBACK_ORDER.find((m) => !triedModels.has(m));
+          if (nextModel) {
+            triedModels.add(nextModel);
+            model = nextModel;
+            this._state.model = nextModel;
+            this._save();
+            continue;
+          }
+        }
+        const latencyMs = Math.round(performance.now() - startedAt);
+        entry.failCount = (entry.failCount || 0) + 1;
+        entry.status = 'failed';
+        entry.lastError = error;
+        entry.lastUsedAt = Date.now();
+        this._save();
+        return { ok: false, latencyMs, error, model };
+      }
     }
   }
 
@@ -583,7 +640,7 @@ export class GeminiKeyPool {
     signal,
     maxSteps = 12,
   }) {
-    const model = this.getModel();
+    let model = this.getModel();
     const contents = normalizeHistoryMessages(historyMessages);
 
     const userParts = [];
@@ -618,7 +675,8 @@ export class GeminiKeyPool {
         payload.toolConfig = { functionCallingConfig: { mode: 'AUTO' } };
       }
 
-      const { responseJson, keyUsed } = await this._generateWithStickyLoop(payload, { model, onEvent, signal });
+      const { responseJson, keyUsed, model: usedModel } = await this._generateWithStickyLoop(payload, { model, onEvent, signal });
+      if (usedModel) model = usedModel;
       lastKeyUsed = keyUsed;
 
       const candidate = responseJson?.candidates?.[0];

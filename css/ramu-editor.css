@@ -395,12 +395,26 @@ button:disabled { opacity: 0.38; cursor: not-allowed; }
   align-items: center;
   justify-content: space-between;
   padding: 2px 0;
+  gap: 6px;
 }
 
 .media-sub-left, .media-sub-right {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.media-delete-selected-btn {
+  background: rgba(228, 79, 91, 0.16);
+  border-color: rgba(228, 79, 91, 0.45);
+  color: #ff9ba3;
+  font-size: 11px;
+  padding: 2px 8px;
+}
+
+.media-delete-selected-btn:hover {
+  background: rgba(228, 79, 91, 0.28);
+  color: #ffffff;
 }
 
 .media-grid {
@@ -427,12 +441,31 @@ button:disabled { opacity: 0.38; cursor: not-allowed; }
 }
 
 .media-card:hover .media-thumb { border-color: var(--accent-bright); }
+.media-card.selected .media-thumb { border: 2px solid var(--accent-bright); }
 
 .media-thumb img {
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
+}
+
+.media-card-check {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent-bright);
+  cursor: pointer;
+  opacity: 0.72;
+  transition: opacity 0.12s;
+}
+
+.media-card:hover .media-card-check,
+.media-card.selected .media-card-check,
+.media-card-check:checked {
+  opacity: 1;
 }
 
 .media-dur-pill {
@@ -462,25 +495,38 @@ button:disabled { opacity: 0.38; cursor: not-allowed; }
   justify-content: center;
 }
 
-.media-add-hover {
+.media-hover-actions {
   position: absolute;
   top: 5px;
   right: 5px;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background: var(--accent-primary);
-  color: #fff;
-  font-size: 14px;
-  font-weight: 700;
   display: flex;
   align-items: center;
-  justify-content: center;
+  gap: 4px;
   opacity: 0;
   transition: opacity 0.12s;
 }
 
-.media-card:hover .media-add-hover { opacity: 1; }
+.media-card:hover .media-hover-actions,
+.media-card.selected .media-hover-actions {
+  opacity: 1;
+}
+
+.media-add-hover,
+.media-del-hover {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.media-add-hover { background: var(--accent-primary); }
+.media-del-hover { background: rgba(20, 20, 29, 0.88); border: 1px solid rgba(255, 130, 140, 0.45); color: #ffb3ba; font-size: 11px; }
+.media-del-hover:hover { background: var(--danger); color: #fff; border-color: transparent; }
 
 .media-filename {
   font-size: 11.5px;
