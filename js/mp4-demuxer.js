@@ -196,7 +196,7 @@ function parseTrack(moovBytes, trakBox, maxEndSec = Infinity) {
   if (rawSampleCount > 0 && stts && stsc && (stco || co64)) {
     // Bound sample parsing by maxEndSec (+10s cushion) so multi-hour MP4s index in ~15ms instead of seconds
     const sttsCount = view.getUint32(stts.payloadStart + 4, false);
-    const maxTs = Number.isFinite(maxEndSec) ? (maxEndSec + 10) * timescale : Infinity;
+    const maxTs = Number.isFinite(maxEndSec) ? (maxEndSec + 25) * timescale : Infinity;
     let sampleCount = rawSampleCount;
     if (Number.isFinite(maxTs)) {
       let scanIdx = 0;
@@ -701,6 +701,9 @@ export class Mp4VideoCursor {
     }
 
     if (this.decodeError) throw this.decodeError;
+    if (!this.frames.length && this.eof && this.track.samples.length > 0) {
+      await this.waitOutput();
+    }
     return this.frames[0] || null;
   }
 

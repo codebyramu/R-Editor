@@ -278,13 +278,36 @@ export function renderElementsDrawer({
   populateResults();
 }
 
-export function renderTransitionsDrawer({ body, state, clip, commitHistory, renderAll, scheduleSave, showToast, buildRangeControl }) {
+export function renderTransitionsDrawer({ body, state, clip, selectedClips = null, commitHistory, renderAll, scheduleSave, showToast, buildRangeControl }) {
   if (!state.transitionCat) state.transitionCat = 'all';
   if (!state.transitionEdge) state.transitionEdge = 'in';
+
+  const targetClips = (selectedClips?.length ? selectedClips : (clip ? [clip] : []))
+    .filter((c) => c && !c.track?.startsWith('audio'));
+  const primaryClip = targetClips[0] || clip;
 
   const search = document.createElement('div');
   search.className = 'search-box';
   search.innerHTML = `<span>🔍</span><input type="text" placeholder="Search 80+ transitions..." value="${state.transitionSearch || ''}">`;
+
+  const statusRow = document.createElement('div');
+  statusRow.className = 'section-header-row';
+  statusRow.style.margin = '4px 0';
+  statusRow.innerHTML = `
+    <span class="visual-tile-label">${targetClips.length > 1 ? `Applying to ${targetClips.length} selected clips` : (primaryClip ? `Clip: ${primaryClip.label || 'Selected'}` : 'Select clip(s) to edit transitions')}</span>
+    ${targetClips.length ? '<button type="button" class="mini-pill-btn" id="btn-clear-all-tr" title="Clear both In and Out transitions on selected clip(s)">Clear All</button>' : ''}
+  `;
+  statusRow.querySelector('#btn-clear-all-tr')?.addEventListener('click', () => {
+    commitHistory();
+    for (const c of targetClips) {
+      c.transitionIn = { type: 'none', duration: 0.5 };
+      c.transitionOut = null;
+    }
+    renderTransitionsDrawer({ body, state, clip: primaryClip, selectedClips: targetClips, commitHistory, renderAll, scheduleSave, showToast, buildRangeControl });
+    renderAll();
+    scheduleSave();
+    showToast(`Cleared all transitions on ${targetClips.length} clip(s)`, 'info');
+  });
 
   const edgeRow = document.createElement('div');
   edgeRow.className = 'filter-pills';
@@ -295,7 +318,7 @@ export function renderTransitionsDrawer({ body, state, clip, commitHistory, rend
     b.textContent = lbl;
     b.addEventListener('click', () => {
       state.transitionEdge = k;
-      renderTransitionsDrawer({ body, state, clip, commitHistory, renderAll, scheduleSave, showToast, buildRangeControl });
+      renderTransitionsDrawer({ body, state, clip: primaryClip, selectedClips: targetClips, commitHistory, renderAll, scheduleSave, showToast, buildRangeControl });
     });
     edgeRow.appendChild(b);
   });
@@ -309,7 +332,7 @@ export function renderTransitionsDrawer({ body, state, clip, commitHistory, rend
     b.textContent = c.label;
     b.addEventListener('click', () => {
       state.transitionCat = c.id;
-      renderTransitionsDrawer({ body, state, clip, commitHistory, renderAll, scheduleSave, showToast, buildRangeControl });
+      renderTransitionsDrawer({ body, state, clip: primaryClip, selectedClips: targetClips, commitHistory, renderAll, scheduleSave, showToast, buildRangeControl });
     });
     catRow.appendChild(b);
   });
@@ -317,9 +340,9 @@ export function renderTransitionsDrawer({ body, state, clip, commitHistory, rend
   const inspectorBox = document.createElement('div');
   inspectorBox.className = 'content-group-box';
   const slotKey = state.transitionEdge === 'out' ? 'transitionOut' : 'transitionIn';
-  const activeTrans = clip?.[slotKey] || { type: 'none', duration: 0.6, softness: 40, customColor: '#5a4cdb' };
+  const activeTrans = primaryClip?.[slotKey] || { type: 'none', duration: 0.6, softness: 40, customColor: '#5a4cdb' };
 
-  if (clip) {
+  if (primaryClip) {
     inspectorBox.appendChild(buildRangeControl({
       label: 'Transition Duration',
       min: 0.2,
@@ -329,7 +352,10 @@ export function renderTransitionsDrawer({ body, state, clip, commitHistory, rend
       unit: 's',
       onChangeCommit: commitHistory,
       onInput: (v) => {
-        clip[slotKey] = { ...activeTrans, duration: v };
+        for (const c of targetClips) {
+          const prev = c[slotKey] || { type: 'none', duration: 0.6, softness: 40, customColor: '#5a4cdb' };
+          c[slotKey] = { ...prev, duration: v };
+        }
         renderAll();
         scheduleSave();
       },
@@ -343,7 +369,10 @@ export function renderTransitionsDrawer({ body, state, clip, commitHistory, rend
       unit: '%',
       onChangeCommit: commitHistory,
       onInput: (v) => {
-        clip[slotKey] = { ...activeTrans, softness: v };
+        for (const c of targetClips) {
+          const prev = c[slotKey] || { type: 'none', duration: 0.6, softness: 40, customColor: '#5a4cdb' };
+          c[slotKey] = { ...prev, softness: v };
+        }
         renderAll();
         scheduleSave();
       },
@@ -353,7 +382,10 @@ export function renderTransitionsDrawer({ body, state, clip, commitHistory, rend
     colorRow.className = 'prop-row';
     colorRow.innerHTML = `<span class="prop-label">Custom Flash/Color</span><input type="color" id="trans-custom-col" value="${activeTrans.customColor || '#5a4cdb'}" style="width:34px;height:22px;background:none;border:none;">`;
     colorRow.querySelector('input').addEventListener('input', (e) => {
-      clip[slotKey] = { ...activeTrans, customColor: e.target.value };
+      for (const c of targetClips) {
+        const prev = c[slotKey] || { type: 'none', duration: 0.6, softness: 40, customColor: '#5a4cdb' };
+        c[slotKey] = { ...prev, customColor: e.target.value };
+      }
       renderAll();
       scheduleSave();
     });
@@ -361,10 +393,10 @@ export function renderTransitionsDrawer({ body, state, clip, commitHistory, rend
     const xfRow = document.createElement('label');
     xfRow.className = 'prop-row';
     xfRow.style.marginTop = '6px';
-    xfRow.innerHTML = `<span class="prop-label">Audio Crossfade Blend</span><input type="checkbox" id="trans-audio-xf" ${clip.audioCrossfade ? 'checked' : ''}>`;
+    xfRow.innerHTML = `<span class="prop-label">Audio Crossfade Blend</span><input type="checkbox" id="trans-audio-xf" ${primaryClip.audioCrossfade ? 'checked' : ''}>`;
     xfRow.querySelector('input').addEventListener('change', (e) => {
       commitHistory();
-      clip.audioCrossfade = e.target.checked;
+      for (const c of targetClips) c.audioCrossfade = e.target.checked;
       scheduleSave();
     });
     inspectorBox.append(colorRow, xfRow);
@@ -377,21 +409,32 @@ export function renderTransitionsDrawer({ body, state, clip, commitHistory, rend
     const grid = document.createElement('div');
     grid.className = 'tile-grid-2';
     TRANSITIONS.filter((t) => {
-      if (state.transitionCat !== 'all' && t.cat !== state.transitionCat && t.id !== 'none') return false;
-      if (q && !t.label.toLowerCase().includes(q) && !t.group.toLowerCase().includes(q)) return false;
+      if (state.transitionCat !== 'all' && t.category !== state.transitionCat && t.id !== 'none') return false;
+      if (q && !t.label.toLowerCase().includes(q) && !(t.category || '').toLowerCase().includes(q)) return false;
       return true;
     }).forEach((tr) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = `visual-tile${activeTrans.type === tr.id ? ' active' : ''}`;
-      btn.innerHTML = `<div class="visual-tile-box" style="background:linear-gradient(125deg,#1d1d2b,#5a4cdb);">${tr.label}</div><span class="visual-tile-label">${tr.group}</span>`;
+      btn.innerHTML = `<div class="visual-tile-box" style="background:linear-gradient(125deg,#1d1d2b,#5a4cdb);">${tr.label}</div><span class="visual-tile-label">${tr.category || 'All'}</span>`;
       btn.addEventListener('click', () => {
-        if (!clip || clip.track.startsWith('audio')) {
+        if (!targetClips.length) {
           showToast('Select a visual or text clip first', 'info');
           return;
         }
         commitHistory();
-        clip[slotKey] = { ...activeTrans, type: tr.id, duration: activeTrans.duration ?? 0.6 };
+        for (const c of targetClips) {
+          if (tr.id === 'none') {
+            c[slotKey] = { type: 'none', duration: 0.5 };
+            if (targetClips.length > 1 || slotKey === 'out' || !c.transitionIn || c.transitionIn.type === 'none') {
+              c.transitionOut = null;
+            }
+          } else {
+            const prev = c[slotKey] || {};
+            c[slotKey] = { ...prev, type: tr.id, duration: prev.duration ?? 0.6 };
+          }
+        }
+        renderTransitionsDrawer({ body, state, clip: primaryClip, selectedClips: targetClips, commitHistory, renderAll, scheduleSave, showToast, buildRangeControl });
         renderAll();
         scheduleSave();
       });
@@ -406,7 +449,7 @@ export function renderTransitionsDrawer({ body, state, clip, commitHistory, rend
   });
 
   body.innerHTML = '';
-  body.append(search, edgeRow, catRow, inspectorBox, listContainer);
+  body.append(search, statusRow, edgeRow, catRow, inspectorBox, listContainer);
   populate();
 }
 

@@ -78,6 +78,9 @@ function splitSliceOut(clip, owner, cutAbs, absStart, uidFn) {
   right.trimStart = +((clip.trimStart || 0) + localOffset * (clip.speed || 1)).toFixed(3);
   right.motionOffset = +((clip.motionOffset || 0) + localOffset).toFixed(3);
   right.transitionIn = { type: 'none', duration: 0.5 };
+  right.animIn = 'none';
+  clip.transitionOut = null;
+  clip.animOut = 'none';
   clip.duration = +localOffset.toFixed(3);
   const idx = owner.indexOf(clip);
   owner.splice(idx + 1, 0, right);

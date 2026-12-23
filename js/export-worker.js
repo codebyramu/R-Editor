@@ -52,13 +52,19 @@ self.onmessage = async (ev) => {
 
   const encodedChunks = [];
   const transferBuffers = [];
+  let decoderDescription = null;
   let encodeError = null;
   let encWaiters = [];
   const encoder = new VideoEncoder({
-    output: (chunk) => {
+    output: (chunk, metadata) => {
+      if (!decoderDescription && metadata?.decoderConfig?.description) {
+        const raw = metadata.decoderConfig.description;
+        const copy = raw instanceof Uint8Array ? new Uint8Array(raw) : new Uint8Array(raw);
+        decoderDescription = copy.buffer;
+      }
       const data = new Uint8Array(chunk.byteLength);
       chunk.copyTo(data);
-      encodedChunks.push({ buffer: data.buffer, timestamp: chunk.timestamp, type: chunk.type });
+      encodedChunks.push({ buffer: data.buffer, timestamp: chunk.timestamp, duration: chunk.duration || 0, type: chunk.type });
       transferBuffers.push(data.buffer);
     },
     error: (err) => {
@@ -134,7 +140,8 @@ self.onmessage = async (ev) => {
     }
 
     await encoder.flush();
-    self.postMessage({ type: 'done', shardIndex, chunks: encodedChunks }, transferBuffers);
+    if (decoderDescription) transferBuffers.push(decoderDescription);
+    self.postMessage({ type: 'done', shardIndex, chunks: encodedChunks, decoderDescription }, transferBuffers);
   } catch (err) {
     self.postMessage({ type: 'error', shardIndex, message: err?.message || String(err) });
   } finally {

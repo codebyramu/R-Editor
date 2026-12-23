@@ -34,7 +34,7 @@ import {
 import { StageRenderer, TRANSITION_PRESETS } from './stage-renderer.js';
 import { audioEngine } from './audio-engine.js';
 import { TimelineController, formatTimecode } from './timeline.js';
-import { exportTimelineToWebm, pickSupportedWebmMime } from './export-engine.js';
+import { exportTimelineToVideo, pickSupportedWebmMime } from './export-engine.js';
 import { collectDiagnostics } from './diagnostics.js';
 import { MotionRecorder } from './animations-engine.js';
 import { parseCubeLut } from './filters-grading.js';
@@ -743,9 +743,12 @@ function setPlaying(nextPlaying) {
 
   if (nextPlaying) {
     stageRenderer.clearForceMuted?.();
-    const contentEnd = getContentDuration();
-    if (contentEnd > 0 && state.currentTime >= contentEnd - 0.03)
-      state.currentTime = startOf(workspaceRoot());
+    const root = state.workspaceMode !== 'timeline' ? workspaceRoot() : null;
+    const boundStart = root ? startOf(root) : 0;
+    const boundEnd = root ? boundStart + root.duration : getContentDuration();
+    if (boundEnd > boundStart && (state.currentTime >= boundEnd - 0.03 || state.currentTime < boundStart - 0.01)) {
+      state.currentTime = boundStart;
+    }
     const take = getSelectedClip();
     if (motionRecorder.active && take && state.currentTime >= startOf(take) + take.duration - 0.001)
       state.currentTime = startOf(take);
@@ -756,12 +759,16 @@ function setPlaying(nextPlaying) {
       const dt = Math.min(0.1, (ts - lastFrameTs) / 1000);
       lastFrameTs = ts;
       state.currentTime = stageRenderer.advancePlaybackTime(state.project, state.currentTime, dt);
+      const activeRoot = state.workspaceMode !== 'timeline' ? workspaceRoot() : null;
       const target = getSelectedClip();
-      const end = motionRecorder.active && target
-        ? Math.max(getContentDuration(), startOf(target) + target.duration)
-        : getContentDuration();
-      if (end > 0 && state.currentTime >= end) {
-        if (state.loopPlayback && !motionRecorder.active) state.currentTime = 0;
+      const loopStart = activeRoot ? startOf(activeRoot) : 0;
+      const end = activeRoot
+        ? loopStart + activeRoot.duration
+        : (motionRecorder.active && target
+          ? Math.max(getContentDuration(), startOf(target) + target.duration)
+          : getContentDuration());
+      if (end > loopStart && state.currentTime >= end) {
+        if (state.loopPlayback && !motionRecorder.active) state.currentTime = loopStart;
         else {
           state.currentTime = end;
           setPlaying(false);
@@ -1076,6 +1083,10 @@ function splitSelectedClip() {
     copy.duration -= left;
     copy.trimStart = (clip.trimStart || 0) + left * (clip.speed || 1);
     copy.motionOffset = (clip.motionOffset || 0) + left;
+    copy.transitionIn = { type: 'none', duration: 0.5 };
+    copy.animIn = 'none';
+    clip.transitionOut = null;
+    clip.animOut = 'none';
     clip.duration = left;
     const list = ownerOf(clip);
     list.splice(list.indexOf(clip) + 1, 0, copy);
@@ -1145,6 +1156,9 @@ function splitAllTracksAtPlayhead() {
     clone.duration = rightDur;
     clone.trimStart = (clip.trimStart || 0) + leftDur * (clip.speed || 1);
     clone.transitionIn = { type: 'none', duration: 0.5 };
+    clone.animIn = 'none';
+    clip.transitionOut = null;
+    clip.animOut = 'none';
     clip.duration = leftDur;
     list.splice(list.indexOf(clip) + 1, 0, clone);
   });
@@ -1848,6 +1862,7 @@ function renderLeftDrawer() {
       body,
       state,
       clip: getSelectedClip(),
+      selectedClips: selectedClips(),
       commitHistory,
       renderAll,
       scheduleSave,
@@ -3050,8 +3065,9 @@ function openExportModal() {
   const mime = pickSupportedWebmMime();
   const dur = getContentDuration();
   wrap.innerHTML = `
-    <p class="visual-tile-label">Fast offline WebCodecs + Web Audio render (${mime || 'WebM'}). Duration: <strong>${dur.toFixed(1)}s</strong></p>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+    <p class="visual-tile-label">Fast offline WebCodecs + Web Audio render. Duration: <strong>${dur.toFixed(1)}s</strong></p>
+    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
+      <div><span class="prop-label">Format</span><select class="select-field" id="export-fmt"><option value="mp4" selected>MP4 (H.264)</option><option value="webm">WebM (VP8)</option></select></div>
       <div><span class="prop-label">Resolution</span><select class="select-field" id="export-res"><option value="480">480p</option><option value="720" selected>720p HD</option><option value="1080">1080p Full HD</option></select></div>
       <div><span class="prop-label">Frame rate</span><select class="select-field" id="export-fps"><option value="24">24 fps</option><option value="30" selected>30 fps</option><option value="60">60 fps</option></select></div>
     </div>
@@ -3065,17 +3081,21 @@ function openExportModal() {
     </div>
     <div style="display:flex;gap:8px;justify-content:flex-end;" id="export-actions">
       <button type="button" class="ghost-btn" id="btn-export-cancel">Close</button>
-      <button type="button" class="primary-btn" id="btn-export-start" ${dur <= 0.05 || (mime === null && typeof VideoEncoder === 'undefined') ? 'disabled' : ''}>Export WebM Video</button>
+      <button type="button" class="primary-btn" id="btn-export-start" ${dur <= 0.05 || (mime === null && typeof VideoEncoder === 'undefined') ? 'disabled' : ''}>Export MP4 Video</button>
     </div>
   `;
 
   let controller = null;
   let stopwatchTimer = null;
+  const fmtSel = wrap.querySelector('#export-fmt');
   const bar = wrap.querySelector('#export-progress-bar');
   const statusEl = wrap.querySelector('#export-status');
   const stopwatchEl = wrap.querySelector('#export-stopwatch');
   const pctEl = wrap.querySelector('#export-pct');
   const startBtn = wrap.querySelector('#btn-export-start');
+  fmtSel.addEventListener('change', () => {
+    startBtn.textContent = fmtSel.value === 'mp4' ? 'Export MP4 Video' : 'Export WebM Video';
+  });
   const stopClock = () => {
     if (stopwatchTimer) { clearInterval(stopwatchTimer); stopwatchTimer = null; }
   };
@@ -3102,12 +3122,13 @@ function openExportModal() {
     }, 100);
     statusEl.textContent = 'Rendering offline frames…';
     try {
-      const result = await exportTimelineToWebm({
+      const result = await exportTimelineToVideo({
         project: state.project,
         stageRenderer,
         totalDuration: dur,
         targetHeight: Number(wrap.querySelector('#export-res').value),
         fps: Number(wrap.querySelector('#export-fps').value),
+        format: fmtSel.value,
         aspectRatio: ASPECT_RATIOS[state.project.aspectRatio] || ASPECT_RATIOS['16:9'],
         signal: controller.signal,
         onProgress: (p, _t, label) => {
@@ -3125,12 +3146,13 @@ function openExportModal() {
         : `${(result.blob.size / 1024).toFixed(1)} KB`;
       const speedNote = ` in ${totalElapsedSec.toFixed(1)}s (${(dur / Math.max(0.05, totalElapsedSec)).toFixed(1)}× speed)`;
       const modeTag = result.mode ? ` · ${result.mode}` : '';
+      const outExt = result.format === 'mp4' || result.mimeType?.includes('mp4') ? 'mp4' : 'webm';
       statusEl.textContent = `Export complete${speedNote} — ${result.width}×${result.height}, ${sizeStr}${modeTag}`;
       const dlLink = document.createElement('a');
       dlLink.href = URL.createObjectURL(result.blob);
-      dlLink.download = `${(state.project.title || 'ramu-video').replace(INVALID_TITLE_RE, '_')}.webm`;
+      dlLink.download = `${(state.project.title || 'ramu-video').replace(INVALID_TITLE_RE, '_')}.${outExt}`;
       dlLink.className = 'primary-btn';
-      dlLink.textContent = 'Download .webm';
+      dlLink.textContent = `Download .${outExt}`;
       dlLink.style.textDecoration = 'none';
       wrap.querySelector('#export-actions').appendChild(dlLink);
       showToast('Video export finished!', 'success');

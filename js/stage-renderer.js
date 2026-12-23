@@ -783,6 +783,7 @@ export class StageRenderer {
       textStr = `${textStr.slice(0, Math.max(1, Math.floor(textStr.length * p)))}${Math.floor(env.localTime * 5) % 2 === 0 ? '|' : ''}`;
     }
 
+    const scaleRatio = width / 1280;
     const fontSize = ((textCfg.fontSize || 48) * width) / 1280;
     const fontWeight = textCfg.fontWeight || '700';
     const fontStyle = textCfg.italic ? 'italic' : 'normal';
@@ -809,6 +810,9 @@ export class StageRenderer {
     ctx.font = `${fontStyle} ${fontWeight} ${fontSize}px ${fontFamily}`;
     ctx.textAlign = align;
     ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.miterLimit = 2;
 
     const blockH = lines.length * lineHeight;
     const maxLineW = Math.max(...lines.map((l) => ctx.measureText(l).width), 60);
@@ -826,21 +830,22 @@ export class StageRenderer {
 
     if (textCfg.shadowBlur > 0) {
       ctx.shadowColor = 'rgba(0,0,0,0.78)';
-      ctx.shadowBlur = textCfg.shadowBlur;
-      ctx.shadowOffsetY = 2;
+      ctx.shadowBlur = Math.max(1, textCfg.shadowBlur * scaleRatio);
+      ctx.shadowOffsetY = 2 * scaleRatio;
     }
 
     const hasHtml = textCfg.richHtml && /<\/?(b|i|u|span)/i.test(textStr);
     lines.forEach((line, idx) => {
       const y = (idx - (lines.length - 1) / 2) * lineHeight;
-      if (!hasHtml) {
+      if (!hasHtml || typeof DOMParser === 'undefined') {
+        const plain = hasHtml ? line.replace(/<[^>]+>/g, '') : line;
         if ((textCfg.outlineWidth || 0) > 0) {
-          ctx.lineWidth = textCfg.outlineWidth;
+          ctx.lineWidth = Math.max(0.75, textCfg.outlineWidth * scaleRatio);
           ctx.strokeStyle = textCfg.outlineColor || '#090911';
-          ctx.strokeText(line, 0, y);
+          ctx.strokeText(plain, 0, y);
         }
         ctx.fillStyle = textCfg.color || '#ffffff';
-        ctx.fillText(line, 0, y);
+        ctx.fillText(plain, 0, y);
       } else {
         // Parse lightweight inline Rich Text spans (<b>, <i>, <span style="color:...">)
         const doc = new DOMParser().parseFromString(`<div>${line}</div>`, 'text/html');
@@ -916,6 +921,23 @@ export class StageRenderer {
     return { wPct, hPct };
   }
 
+  getIsolatedRoot(project) {
+    const st = this.getState?.() || {};
+    if (!st.workspaceMode || st.workspaceMode === 'timeline' || !st.rootId) return null;
+    const findNode = (clips, parentStart = 0) => {
+      for (const c of clips || []) {
+        const absStart = parentStart + (c.start || 0);
+        if (c.id === st.rootId) return { clip: c, absStart };
+        if (c.children?.length) {
+          const hit = findNode(c.children, absStart - (c.trimStart || 0));
+          if (hit) return hit;
+        }
+      }
+      return null;
+    };
+    return findNode(project?.clips || []);
+  }
+
   flattenActiveClips(clips, clock, muted = false, gain = 1, rootTime = clock, isCompoundChild = false, tracks = {}) {
     return clips.flatMap((c) => {
       if (clock < c.start || clock >= c.start + c.duration) return [];
@@ -935,10 +957,19 @@ export class StageRenderer {
     });
   }
 
+  getActiveClipsForPlayback(project, clock) {
+    const isolated = this.getIsolatedRoot(project);
+    if (isolated) {
+      const shifted = { ...isolated.clip, start: isolated.absStart };
+      return this.flattenActiveClips([shifted], clock, false, 1, clock, false, project.tracks || {});
+    }
+    return this.flattenActiveClips(project.clips || [], clock, false, 1, clock, false, project.tracks || {});
+  }
+
   advancePlaybackTime(project, currentTime, dt) {
     if (!project) return currentTime + dt;
     const assetMap = new Map((project.mediaLibrary || []).map((a) => [a.id, a]));
-    const active = this.flattenActiveClips(project.clips || [], currentTime, false, 1, currentTime, false, project.tracks || {});
+    const active = this.getActiveClipsForPlayback(project, currentTime);
     let primaryMediaTime = null;
     const now = performance.now();
 
@@ -987,7 +1018,7 @@ export class StageRenderer {
 
   syncMediaElements(project, time, isPlaying, previewMuted) {
     const assetMap = new Map(project.mediaLibrary.map((a) => [a.id, a]));
-    const activeClips = this.flattenActiveClips(project.clips, time, false, 1, time, false, project.tracks || {});
+    const activeClips = this.getActiveClipsForPlayback(project, time);
     const activeIds = new Set(activeClips.map((c) => c.id));
     const activeElements = new Set();
 
@@ -1153,8 +1184,28 @@ export class StageRenderer {
     targetCtx.fillStyle = project.backgroundColor || '#000000';
     targetCtx.fillRect(0, 0, width, height);
 
+    const assetMap = new Map((project.mediaLibrary || []).map((a) => [a.id, a]));
+    const isolated = this.getIsolatedRoot(project);
+    if (isolated) {
+      let visualCount = 0;
+      const { clip: rootClip, absStart } = isolated;
+      if (time >= absStart && time < absStart + rootClip.duration) {
+        const shifted = { ...rootClip, start: absStart };
+        visualCount = 1;
+        this.drawLayer(targetCtx, shifted, assetMap, time, width, height, 'source-over');
+      }
+      if (visualCount === 0) {
+        targetCtx.fillStyle = 'rgba(255,255,255,0.22)';
+        targetCtx.font = `500 ${Math.round(height * 0.032)}px "Segoe UI", sans-serif`;
+        targetCtx.textAlign = 'center';
+        targetCtx.textBaseline = 'middle';
+        targetCtx.fillText('Keyframe workspace playhead outside clip bounds', width / 2, height / 2);
+      }
+      targetCtx.restore();
+      return;
+    }
+
     const byTrack = this.getActiveClipsByTrack(project, time);
-    const assetMap = new Map(project.mediaLibrary.map((a) => [a.id, a]));
     const trackOrder = [...(project.trackOrder || ['text', 'overlay', 'video', 'audio'])].reverse();
     let visualCount = 0;
 

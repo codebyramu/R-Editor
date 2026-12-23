@@ -114,7 +114,8 @@ export const PROJECT_TEMPLATES = [
 export const EXPORT_PRESETS = {
   resolutions: [480, 720, 1080],
   fps: [24, 30, 60],
-  format: 'video/webm',
+  format: 'video/mp4',
+  formats: ['video/mp4', 'video/webm'],
 };
 
 export function getFullCapabilityCatalog() {
